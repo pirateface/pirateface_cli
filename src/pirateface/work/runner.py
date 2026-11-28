@@ -149,9 +149,7 @@ def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=Non
         raise
     status, answer = site.complete(key, job["leaseId"], data, manifest, block_proofs)
     if site.transient(status):
-        raise WorkUnreachable(
-            f"could not submit the torrent: {(answer or {}).get('error', 'the site could not be reached')}"
-        )
+        raise WorkUnreachable(f"could not submit the torrent: {_said(answer, 'the site could not be reached')}")
     # A 200 body answers only when the site served the request: ok with a known status and no error key.
     # Anything else (empty or non-dict body, error key, unexpected status) is not listed.
     if (
@@ -180,8 +178,14 @@ def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=Non
     # instead of holding this one for the lease's 10-minute lapse.
     _release(key, job)
     state.clear(name, files=True)
-    print(f"    Not listed ({status}): {(answer or {}).get('error', 'request failed')}")
+    print(f"    Not listed ({status}): {_said(answer, 'request failed')}")
     return False
+
+
+def _said(answer, default):
+    """The site's error text, or default. An answer body is JSON the site chose, so it is not guaranteed to be
+    an object: a string, a list or a number is a body this client can report but cannot read fields from."""
+    return answer.get("error", default) if isinstance(answer, dict) else default
 
 
 def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None):
@@ -204,9 +208,9 @@ def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None):
                 return False
             return resumed
         reason = "; no matching local checkpoint was found" if lease_id else ""
-        raise WorkUnreachable(f"lease refused (409): {(job or {}).get('error', 'lease already held')}{reason}")
+        raise WorkUnreachable(f"lease refused (409): {_said(job, 'lease already held')}{reason}")
     if site.transient(status):
-        raise WorkUnreachable(f"lease refused ({status}): {(job or {}).get('error', 'request failed')}")
+        raise WorkUnreachable(f"lease refused ({status}): {_said(job, 'request failed')}")
     if status != 200:
         raise user.SeedError(f"lease refused ({status}): {(job or {}).get('error', 'request failed')}")
     return _process_job(job, key, trackers, name, max_bytes, max_download_rate)
@@ -226,9 +230,9 @@ def _resume_once(key, trackers, name, saved, max_bytes=None, max_download_rate=N
         print(f"Saved lease checkpoint {state.lease_path(name)} {reason}; taking a new job.", file=sys.stderr)
         return None
     if site.transient(status):
-        raise WorkUnreachable((answer or {}).get("error", f"lease renewal failed ({status})"))
+        raise WorkUnreachable(_said(answer, f"lease renewal failed ({status})"))
     if status != 200:
-        raise user.SeedError(f"could not resume lease ({status}): {(answer or {}).get('error', 'request failed')}")
+        raise user.SeedError(f"could not resume lease ({status}): {_said(answer, 'request failed')}")
     print(f"Resuming {saved['job'].get('repoId', 'saved job')}.")
     return _process_job(saved["job"], key, trackers, name, max_bytes, max_download_rate)
 

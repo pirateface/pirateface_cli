@@ -15,12 +15,35 @@ import contextlib
 import os
 import sys
 from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pirateface._hash import sha256_file
 from pirateface._regex import DIGEST
 
 DEFAULT_CACHE = Path.home() / ".cache" / "huggingface" / "hub"
+
+
+@dataclass
+class _Analysis:
+    """Everything one run computes from a cache: the numbers the report prints, the duplicates --apply
+    hardlinks, and how many bytes each kind of duplicate could reclaim."""
+
+    root: Path
+    shared: dict  # content sha256 -> (store path, size, nlink)
+    dups: list  # (repo, blob, size, sha256, nlink) per-repo blobs whose content is in the shared store
+    per_repo_dups: dict  # digest -> [(repo, keep_blob, size, nlink), (repo, blob, size, nlink), ...]
+    store_file_count: int
+    total_store_bytes: int
+    per_repo_count: int
+    total_readable: int
+    reclaim: int
+    per_repo_reclaim: int
+    pinned_dup_files: int
+    pinned_dup_bytes: int
+    pinned_per_repo_files: int
+    pinned_per_repo_bytes: int
+    errors: list = field(default_factory=list)
 
 
 def _cache_root():
@@ -194,52 +217,37 @@ def _find_duplicates(by_digest, shared):
     return dups, per_repo_dups
 
 
-def _print_report(
-    root,
-    store_file_count,
-    total_store_bytes,
-    per_repo_count,
-    total_readable,
-    dups,
-    per_repo_dups,
-    reclaim,
-    per_repo_reclaim,
-    pinned_dup_files,
-    pinned_dup_bytes,
-    pinned_per_repo_files,
-    pinned_per_repo_bytes,
-    errors,
-):
-    print(f"cache: {root}")
-    if store_file_count:
-        print(f"shared store: {store_file_count} blob(s), {total_store_bytes:,} bytes")
+def _print_report(report):
+    print(f"cache: {report.root}")
+    if report.store_file_count:
+        print(f"shared store: {report.store_file_count} blob(s), {report.total_store_bytes:,} bytes")
     else:
         print("no shared blob store found (empty cache or a huggingface_hub older than v1.32)")
-    print(f"per-repo blobs (pre-v1.32 layout): {per_repo_count} files, {total_readable:,} bytes")
-    print(f"duplicates of shared blobs: {len(dups)} file(s), {reclaim:,} bytes reclaimable")
-    for repo_name, blob, size, digest, nlink in dups[:10]:
+    print(f"per-repo blobs (pre-v1.32 layout): {report.per_repo_count} files, {report.total_readable:,} bytes")
+    print(f"duplicates of shared blobs: {len(report.dups)} file(s), {report.reclaim:,} bytes reclaimable")
+    for repo_name, blob, size, digest, nlink in report.dups[:10]:
         pin = "  (pinned)" if nlink > 1 else ""
         print(f"  {size:>12,} B  {repo_name}/{blob.name}  sha256={digest[:16]}…{pin}")
-    if len(dups) > 10:
-        print(f"  … {len(dups) - 10} more")
-    if pinned_dup_files:
+    if len(report.dups) > 10:
+        print(f"  … {len(report.dups) - 10} more")
+    if report.pinned_dup_files:
         print(
-            f"  pinned by other hardlinks: {pinned_dup_files} file(s), {pinned_dup_bytes:,} bytes — left as-is, 0 bytes reclaimable"
+            f"  pinned by other hardlinks: {report.pinned_dup_files} file(s), {report.pinned_dup_bytes:,} bytes — left as-is, 0 bytes reclaimable"
         )
-    if per_repo_dups:
+    if report.per_repo_dups:
         print(
-            f"cross-repo / per-repo duplicates in {len(per_repo_dups)} group(s) (not shared-store overlap): ~{per_repo_reclaim:,} bytes reclaimable"
+            f"cross-repo / per-repo duplicates in {len(report.per_repo_dups)} group(s) (not shared-store overlap): ~{report.per_repo_reclaim:,} bytes reclaimable"
         )
-        for digest, files in list(per_repo_dups.items())[:10]:
+        for digest, files in list(report.per_repo_dups.items())[:10]:
             reclaimable = _unpinned_reclaim(files)
             print(f"  {reclaimable:>12,} B  sha256={digest[:16]}…  in {len(files)} per-repo blob(s)")
-        if pinned_per_repo_files:
+        if report.pinned_per_repo_files:
             print(
-                f"  pinned by other hardlinks: {pinned_per_repo_files} file(s), {pinned_per_repo_bytes:,} bytes — left as-is, 0 bytes reclaimable"
+                f"  pinned by other hardlinks: {report.pinned_per_repo_files} file(s), {report.pinned_per_repo_bytes:,} bytes — left as-is, 0 bytes reclaimable"
             )
-    if errors:
-        print(f"unreadable: {len(errors)}")
-        for e in errors[:10]:
+    if report.errors:
+        print(f"unreadable: {len(report.errors)}")
+        for e in report.errors[:10]:
             print(f"  {e}")
 
 
@@ -285,19 +293,19 @@ def _link_to(target_path, blob):
     return True
 
 
-def _apply_dedupe(dups, per_repo_dups, shared, reclaim, per_repo_reclaim, pinned_dup_files, pinned_per_repo_files):
+def _apply_dedupe(report):
     applied_dups = 0
     applied_per_repo = 0
 
     # Shared-store duplicates first, then cross-repo / per-repo duplicates.
     # Pinning blobs (another hardlink keeps the old inode alive) reclaim 0 bytes: leave them.
-    unpinned_dups = [d for d in dups if d[4] <= 1]
+    unpinned_dups = [d for d in report.dups if d[4] <= 1]
     for _repo_name, blob, _size, digest, _nlink in unpinned_dups:
-        target_path, _, _ = shared[digest]
+        target_path, _, _ = report.shared[digest]
         applied_dups += _link_to(target_path, blob)
 
     unpinned_groups = []
-    for digest, files in per_repo_dups.items():
+    for digest, files in report.per_repo_dups.items():
         keep = files[0][1]
         dup_files = [(r, b, s, n) for r, b, s, n in files[1:] if n <= 1]
         unpinned_groups.append((digest, files[0], dup_files))
@@ -306,21 +314,17 @@ def _apply_dedupe(dups, per_repo_dups, shared, reclaim, per_repo_reclaim, pinned
 
     total_unpinned_per_repo = sum(len(dups_) for _d, _k, dups_ in unpinned_groups)
     print(
-        f"hardlinked {applied_dups}/{len(unpinned_dups)} shared-store duplicate(s) and {applied_per_repo}/{total_unpinned_per_repo} cross-repo / per-repo duplicate(s); ~{reclaim + per_repo_reclaim:,} bytes reported reclaimable"
+        f"hardlinked {applied_dups}/{len(unpinned_dups)} shared-store duplicate(s) and {applied_per_repo}/{total_unpinned_per_repo} cross-repo / per-repo duplicate(s); ~{report.reclaim + report.per_repo_reclaim:,} bytes reported reclaimable"
     )
-    if pinned_dup_files or pinned_per_repo_files:
+    if report.pinned_dup_files or report.pinned_per_repo_files:
         print(
-            f"left {pinned_dup_files + pinned_per_repo_files} pinned file(s) as-is (other hardlinks keep their inodes alive)"
+            f"left {report.pinned_dup_files + report.pinned_per_repo_files} pinned file(s) as-is (other hardlinks keep their inodes alive)"
         )
     return applied_dups, applied_per_repo
 
 
-def run(args):
-    root = Path(args.cache) if args.cache else _cache_root()
-    if not root.is_dir():
-        print(f"error: Hugging Face cache not found at {root}", file=sys.stderr)
-        return 1
-
+def _analyze(root):
+    """The full analysis of a cache: what the report prints and what --apply hardlinks."""
     errors = []
     entries = _collect_blobs(root, errors)
     total_readable, total_store_bytes, store_file_count, per_repo_count = _summarize(entries)
@@ -339,30 +343,38 @@ def run(args):
         if nlink > 1
     ]
     per_repo_reclaim = sum(_unpinned_reclaim(files) for files in per_repo_dups.values())
-    pinned_dup_files = len(pinned_dups)
-    pinned_dup_bytes = sum(size for _r, _b, size, _dg, _nl in pinned_dups)
-    pinned_per_repo_files = len(pinned_per_repo)
-    pinned_per_repo_bytes = sum(size for _dg, _b, size in pinned_per_repo)
 
-    _print_report(
-        root,
-        store_file_count,
-        total_store_bytes,
-        per_repo_count,
-        total_readable,
-        dups,
-        per_repo_dups,
-        reclaim,
-        per_repo_reclaim,
-        pinned_dup_files,
-        pinned_dup_bytes,
-        pinned_per_repo_files,
-        pinned_per_repo_bytes,
-        errors,
+    return _Analysis(
+        root=root,
+        shared=shared,
+        dups=dups,
+        per_repo_dups=per_repo_dups,
+        store_file_count=store_file_count,
+        total_store_bytes=total_store_bytes,
+        per_repo_count=per_repo_count,
+        total_readable=total_readable,
+        reclaim=reclaim,
+        per_repo_reclaim=per_repo_reclaim,
+        pinned_dup_files=len(pinned_dups),
+        pinned_dup_bytes=sum(size for _r, _b, size, _dg, _nl in pinned_dups),
+        pinned_per_repo_files=len(pinned_per_repo),
+        pinned_per_repo_bytes=sum(size for _dg, _b, size in pinned_per_repo),
+        errors=errors,
     )
+
+
+def run(args):
+    root = Path(args.cache) if args.cache else _cache_root()
+    if not root.is_dir():
+        print(f"error: Hugging Face cache not found at {root}", file=sys.stderr)
+        return 1
+
+    report = _analyze(root)
+
+    _print_report(report)
     print("tip: pf seed --from-cache seeds cached models straight from the cache with 0 extra disk")
 
-    if not dups and not per_repo_dups:
+    if not report.dups and not report.per_repo_dups:
         return 0
     if not args.apply:
         print(
@@ -370,15 +382,7 @@ def run(args):
         )
         return 0
 
-    _apply_dedupe(
-        dups,
-        per_repo_dups,
-        shared,
-        reclaim,
-        per_repo_reclaim,
-        pinned_dup_files,
-        pinned_per_repo_files,
-    )
+    _apply_dedupe(report)
     return 0
 
 

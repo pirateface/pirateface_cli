@@ -1,0 +1,56 @@
+from pirateface import ui
+from pirateface.seed import clients, hybrid, package, user
+from pirateface.seed.user import SeedError
+
+TERMS_VERSION = "2026-09-18.2"
+
+UPGRADE = "uvx -p 3.13 --from pirateface@latest pf ..., or pipx upgrade pirateface, or pip install -U pirateface"
+
+
+def start_seeding(repo, data, save_dir, v1, v2, name, trackers, torrent_path, wait, per_file=False):
+    print("\n==> Start seeding")
+    # Per-file swarms live in qBittorrent, which can only skip their check when it holds the model too.
+    done = clients.add(data, save_dir, v1, prefer=clients.QBittorrent if per_file else None)
+    if done:
+        print(f"    {done}")
+    elif user.YES:
+        raise user.NeedsYou(repo, torrent_path, save_dir)
+    else:
+        link = package.magnet(v1, v2, name, trackers)
+        print("    Command-click the magnet (Control-click on Linux). Your torrent client opens.")
+        print(f"    Save the files to {save_dir} so it finds them and starts seeding.")
+        print(f"\033]8;;{link}\a{link}\033]8;;\a" if ui.ansi() else link)
+        print(f"    Or open the file: {torrent_path}")
+        if wait:
+            user.ask("    Press Enter once it says Seeding. ")
+    print("    Keep it running. BitTorrent shows your IP address to other peers.")
+
+
+class Answers:
+    """Prompts during a submission. A dry run never asks: it records what a real run would ask for."""
+
+    def __init__(self, dry_run):
+        self.dry_run, self.skipped = dry_run, []
+
+    def ask(self, prompt, what):
+        if self.dry_run:
+            self.skipped.append(what)
+            print(f"    (dry run: a real run asks for the {what} here)")
+            return None
+        return user.ask(prompt)
+
+
+def build_torrent(src, save_dir, name, trackers, blocks=None):
+    """Stage src's files under save_dir/name, hash them and make the torrent. Returns (paths, sha256s, torrent, v1, v2).
+    blocks: a proofs.BlockHashes to keep the block hashes in, or None."""
+    print(f"==> Selecting files in {src}")
+    paths, skipped = package.stage(src, save_dir / name)
+    for p in skipped:
+        print(f"    skip  {p}")
+    if not paths:
+        raise SeedError("no files left to package")
+    print(f"    {len(paths)} files included, {len(skipped)} skipped")
+    print("==> Hashing and creating the torrent")
+    sums = {}  # SHA-256 of each file, filled by the same read that hashes the pieces
+    data, v1, v2 = hybrid.build(save_dir / name, trackers, sums=sums, blocks=blocks, paths=paths)
+    return paths, sums, data, v1, v2

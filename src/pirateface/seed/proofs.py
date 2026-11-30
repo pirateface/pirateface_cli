@@ -110,8 +110,12 @@ def sidecar(path=None):
 
 def answer(key, torrent, blocks):
     """Ask the site which blocks to prove for this .torrent (bytes), upload the answer in parts, and return the
-    fields to add to the submission ({"blockProofParts": n}). {} when proofs are off or the upload failed: the
-    submission then goes without them."""
+    fields to add to the submission.
+
+    {} when no proofs are applicable (proofs off, or the site named no blocks): the submission then goes without
+    them, as it always has. {"blockProofParts": n} on success. {"blockProofsError": reason} when the challenge or
+    upload failed, so a broken proof path is visible in the payload and never mistaken for "no proofs available".
+    All three outcomes leave the submission unblocked: proofs are optional."""
     if blocks is None:
         return {}
     try:
@@ -119,6 +123,9 @@ def answer(key, torrent, blocks):
         if status != 200:
             raise ValueError(f"HTTP {status}: {(challenge or {}).get('error', 'no challenge')}")
         picks = [(b["path"], b["block"]) for b in challenge["blocks"]]
+        if not picks:
+            print("    block proofs: the site named no blocks")
+            return {}
         siblings = blocks.siblings(picks, challenge["pieceLength"])
         parts = [siblings[i : i + PART_BYTES] for i in range(0, len(siblings), PART_BYTES)] or [b""]
         for n, part in enumerate(parts):
@@ -127,7 +134,7 @@ def answer(key, torrent, blocks):
             if status != 200:
                 raise ValueError(f"part {n}: HTTP {status}: {(reply or {}).get('error', 'not saved')}")
     except Exception as e:  # proofs are optional on the site: say why and submit without them
-        print(f"    block proofs skipped ({e})")
-        return {}
+        print(f"    block proofs failed ({e}); submitting without them")
+        return {"blockProofsError": str(e)}
     print(f"    block proofs: {len(picks)} blocks")
     return {"blockProofParts": len(parts)}

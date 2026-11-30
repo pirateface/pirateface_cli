@@ -97,10 +97,11 @@ class Stream:
     16 KiB leaf), hashes what it returns, and reports the total when it ends. A connection that drops
     part way is reopened where it stopped (HTTP Range), so a long job survives a reset."""
 
-    def __init__(self, url, headers, path, on_read, on_end, rate_limiter=None, offset=0, sha=None):
+    def __init__(self, url, headers, path, on_read, on_end, rate_limiter=None, offset=0, sha=None, expected_size=None):
         self.url, self.headers, self.path, self.on_read, self.on_end = url, headers, path, on_read, on_end
         self.rate_limiter = rate_limiter
         self.sha, self.size, self.ended, self.drops = sha or hashlib.sha256(), offset, False, 0
+        self.expected = expected_size
         self.resp, self.length = _open(url, headers, path, offset)
 
     def __enter__(self):
@@ -135,6 +136,10 @@ class Stream:
                 continue
             at = self.size + len(buf)
             if error is None and (self.length is None or at >= self.length):
+                if self.expected is not None and at < self.expected:
+                    raise WorkError(
+                        f"{self.path}: short read from Hugging Face: expected {self.expected} bytes, got {at}"
+                    )
                 break  # the real end of the file
             self._reopen(at, error)
         if buf:
@@ -147,7 +152,8 @@ class Stream:
         return bytes(buf)
 
 
-def open_file(repo, revision, path, on_read, on_end, rate_limiter=None, offset=0, sha=None):
-    """A Stream for one file."""
+def open_file(repo, revision, path, on_read, on_end, rate_limiter=None, offset=0, sha=None, expected_size=None):
+    """A Stream for one file. expected_size: the leased file size in bytes, checked against the end of the
+    stream so a truncated download fails loudly instead of being hashed as if it were complete."""
     url = f"{HF}/{repo}/resolve/{urllib.parse.quote(revision)}/{urllib.parse.quote(path)}"
-    return Stream(url, hub.headers(), path, on_read, on_end, rate_limiter, offset, sha)
+    return Stream(url, hub.headers(), path, on_read, on_end, rate_limiter, offset, sha, expected_size)

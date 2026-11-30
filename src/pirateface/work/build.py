@@ -92,13 +92,15 @@ def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *,
 
     def opener(path):
         if not piece_checkpoints:
-            return source.open_file(repo, revision, path, on_read, on_end, rate_limiter)
+            return source.open_file(repo, revision, path, on_read, on_end, rate_limiter, expected_size=sizes[path])
         if partial and partial["path"] == path:
             offset = partial["offset"]
             sha = ResumableSHA256.restore(bytes.fromhex(partial["sha256"]), offset)
         else:
             offset, sha = 0, ResumableSHA256()
-        return source.open_file(repo, revision, path, on_read, on_end, rate_limiter, offset, sha)
+        return source.open_file(
+            repo, revision, path, on_read, on_end, rate_limiter, offset, sha, expected_size=sizes[path]
+        )
 
     try:
         if done or partial:

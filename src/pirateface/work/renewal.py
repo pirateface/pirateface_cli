@@ -67,11 +67,12 @@ class Lease:
         """Renew the lease now: the thread on its timer, build once at each end of the job. An unanswered
         renewal (status 0) rides out RENEW_UNREACHABLE_SECONDS on either path, as it always has. Any other
         answer that is not 200 ends a direct call at once, so nothing streams or submits on a lease the
-        site never confirmed; the timer, which asks non-strictly, also rides anything site.transient counts."""
+        site never confirmed; the timer, which asks non-strictly, also rides anything site.transient counts.
+        Returns the HTTP status of the renewal; raises on a lost lease."""
         status, body = site.renew(self.key, self.id, self.done, self.total, self.name)
         if status == 200:
             self._grace = self._grace.reset()
-            return
+            return status
         # status 0 first, for both paths: a network error is not a lost lease and never was. `not strict`
         # then adds the answers only the timer may tolerate, so a direct call keeps its old contract.
         if status == 0 or (not strict and site.transient(status)):
@@ -81,7 +82,7 @@ class Lease:
                 if status == 0:
                     raise LeaseLost(f"the site has been unreachable for {minutes} minutes")
                 raise LeaseLost(f"the lease could not be renewed for {minutes} minutes (last answer: {status})")
-            return  # within the grace window: keep renewing on the timer
+            return status  # within the grace window: keep renewing on the timer
         raise LeaseLost(f"lease lost ({status}): {(body or {}).get('error', 'request failed')}")
 
     def note(self, n):
@@ -94,4 +95,5 @@ class Lease:
 
     def stop(self):
         self._stop.set()
-        self._thread.join(timeout=2)
+        if self._thread.ident is not None:
+            self._thread.join(timeout=2)

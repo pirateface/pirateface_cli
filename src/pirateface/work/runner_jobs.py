@@ -8,6 +8,7 @@ from pirateface.config import API, flag
 from pirateface.seed import hybrid, proofs, user
 from pirateface.work import build, checkpoint, site, state
 from pirateface.work.errors import LeaseHeld, LeaseLost, Oversize, WorkError, WorkUnreachable
+from pirateface.work.renewal import Lease
 from pirateface.work.runner_helpers import _job_size, _said
 
 
@@ -34,12 +35,17 @@ def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=Non
 
         def _attempt(saved_checkpoint):
             with proofs.sidecar(checkpoint.blocks_path(name)) as blocks:
-                data, manifest, infohash = build.build(
-                    job, key, trackers, name, blocks, max_download_rate, saved=saved_checkpoint
-                )
-                user.torrent_size_or_fail(data)
-                block_proofs = proofs.answer(key, data, blocks)
-                return data, manifest, infohash, block_proofs
+                lease = Lease(key, job["leaseId"], total, name)
+                try:
+                    data, manifest, infohash = build.build(
+                        job, key, trackers, name, blocks, max_download_rate, saved=saved_checkpoint, lease=lease
+                    )
+                    user.torrent_size_or_fail(data)
+                    block_proofs = proofs.answer(key, data, blocks)
+                    return data, manifest, infohash, block_proofs
+                finally:
+                    # The heartbeat stays alive through proofs.answer(), then the job loop stops it.
+                    lease.stop()
 
         try:
             data, manifest, infohash, block_proofs = _attempt(saved)

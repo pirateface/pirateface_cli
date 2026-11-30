@@ -67,4 +67,4 @@ def complete(key, lease_id, torrent, manifest, block_proofs=None):
     from proofs.answer()."""
     body = {"leaseId": lease_id, "torrent": base64.b64encode(torrent).decode(), "manifest": manifest}
     body |= block_proofs or {}
-    return request("/api/work/complete", key, body)
+    return request("/api/work/complete", key, body, timeout=330)

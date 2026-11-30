@@ -20,6 +20,9 @@ dependencies = [
     "tqdm>=4.42",
 ]
 
+[project.optional-dependencies]
+scan = ["gguf-radar>=0.1.4"]
+
 [project.urls]
 Homepage = "https://pirateface.co"
 Source = "https://github.com/pirateface/pirateface_cli"

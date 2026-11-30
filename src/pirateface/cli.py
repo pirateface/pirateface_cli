@@ -184,6 +184,11 @@ def _main():
         type=_work_name,
         help="optional label shown next to your account name on the rescue board (1 to 24 letters, digits, . _ -)",
     )
+    w.add_argument(
+        "--scan",
+        action="store_true",
+        help="scan the job's GGUF files with gguf-radar and report the verdict (optional extra; never blocks the job)",
+    )
     w.add_argument("--idle", type=int, default=300, help="seconds between checks when nothing is queued (default 300)")
     w.add_argument(
         "--max-size",

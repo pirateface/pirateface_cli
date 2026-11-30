@@ -11,7 +11,7 @@ from pirateface import ui
 from pirateface.client import api
 from pirateface.config import API, flag
 from pirateface.seed import hybrid, proofs, user
-from pirateface.work import build, checkpoint, site, state
+from pirateface.work import build, checkpoint, scan, site, state
 from pirateface.work.errors import LeaseLost, Oversize, WorkError, WorkUnreachable
 
 WORK_BACKOFF_MIN = 30  # the first pause after a failed lease poll or a failed job; doubles to the cap
@@ -95,7 +95,7 @@ def _job_size(job, max_bytes):
     return total
 
 
-def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=None):
+def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=None, scan_enabled=False):
     total = _job_size(job, max_bytes)
     ui.aligned(
         [
@@ -147,7 +147,13 @@ def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=Non
         with contextlib.suppress(Exception):
             _release(key, job)
         raise
-    status, answer = site.complete(key, job["leaseId"], data, manifest, block_proofs)
+    verdict = None
+    if scan_enabled:
+        try:
+            verdict = scan.scan_job(job)
+        except Exception:  # the scan is advisory: any failure leaves the job reported without a verdict
+            verdict = None
+    status, answer = site.complete(key, job["leaseId"], data, manifest, block_proofs, scan=verdict)
     if site.transient(status):
         raise WorkUnreachable(f"could not submit the torrent: {_said(answer, 'the site could not be reached')}")
     # A 200 body answers only when the site served the request: ok with a known status and no error key.
@@ -188,7 +194,7 @@ def _said(answer, default):
     return answer.get("error", default) if isinstance(answer, dict) else default
 
 
-def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None):
+def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None, scan_enabled=False):
     """Take one new job. Returns None if none was queued, else True if listed, False if refused."""
     status, job = site.lease(key, name, max_bytes)
     if status == 204:
@@ -201,7 +207,7 @@ def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None):
             raise user.SeedError(str(error)) from error
         if saved and saved.get("leaseId") == lease_id:
             print(f"Resuming saved lease for {saved['job'].get('repoId', 'model')}.")
-            resumed = _resume_once(key, trackers, name, saved, max_bytes, max_download_rate)
+            resumed = _resume_once(key, trackers, name, saved, max_bytes, max_download_rate, scan_enabled)
             if resumed is None:
                 # The saved lease expired between the 409 and renew. Let the main loop pause and ask for the next
                 # job; retrying at once would spin.
@@ -213,10 +219,10 @@ def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None):
         raise WorkUnreachable(f"lease refused ({status}): {_said(job, 'request failed')}")
     if status != 200:
         raise user.SeedError(f"lease refused ({status}): {(job or {}).get('error', 'request failed')}")
-    return _process_job(job, key, trackers, name, max_bytes, max_download_rate)
+    return _process_job(job, key, trackers, name, max_bytes, max_download_rate, scan_enabled)
 
 
-def _resume_once(key, trackers, name, saved, max_bytes=None, max_download_rate=None):
+def _resume_once(key, trackers, name, saved, max_bytes=None, max_download_rate=None, scan_enabled=False):
     """Renew and process the saved job. Returns None if the saved lease expired."""
     try:
         _job_size(saved["job"], max_bytes)
@@ -234,7 +240,7 @@ def _resume_once(key, trackers, name, saved, max_bytes=None, max_download_rate=N
     if status != 200:
         raise user.SeedError(f"could not resume lease ({status}): {_said(answer, 'request failed')}")
     print(f"Resuming {saved['job'].get('repoId', 'saved job')}.")
-    return _process_job(saved["job"], key, trackers, name, max_bytes, max_download_rate)
+    return _process_job(saved["job"], key, trackers, name, max_bytes, max_download_rate, scan_enabled)
 
 
 def run(args):
@@ -265,16 +271,17 @@ def _step(args, loop, key, trackers, max_bytes, max_download_rate):
     """Run one poll and turn its result into the next typed verdict. Exits via sys.exit on the failure paths
     exactly as the loop always has; the loop owns the sleep and the print."""
     backoff = loop.backoff
+    scan_enabled = scan.enabled(args.scan)
     try:
         if loop.pending:
-            listed = _resume_once(key, trackers, args.name, loop.pending, max_bytes, max_download_rate)
+            listed = _resume_once(key, trackers, args.name, loop.pending, max_bytes, max_download_rate, scan_enabled)
             if listed is None:
                 # The site answered, so the site is not unreachable: this saved lease cannot be kept
                 # (expired, refused, or not renewable). Reset the pause before asking for the next job.
                 return Outcome(NextAction.RETRY, LoopState(None, backoff.reset()))
             loop = LoopState(None, backoff)
         else:
-            listed = _work_once(key, trackers, args.name, max_bytes, max_download_rate)
+            listed = _work_once(key, trackers, args.name, max_bytes, max_download_rate, scan_enabled)
     except (WorkUnreachable, Oversize) as e:
         try:
             pending = state.load(args.name)

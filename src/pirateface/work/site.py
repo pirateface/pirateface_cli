@@ -62,9 +62,11 @@ def release(key, lease_id):
     return request("/api/work/lease", key, {"leaseId": lease_id, "release": True}, timeout=30)
 
 
-def complete(key, lease_id, torrent, manifest, block_proofs=None):
+def complete(key, lease_id, torrent, manifest, block_proofs=None, scan=None):
     """Post the .torrent (bytes) and the per-file SHA-256 manifest for a job, plus the block proof fields
-    from proofs.answer()."""
+    from proofs.answer(). `scan` is an optional trust-layer verdict; servers that do not know it ignore it."""
     body = {"leaseId": lease_id, "torrent": base64.b64encode(torrent).decode(), "manifest": manifest}
     body |= block_proofs or {}
+    if scan is not None:
+        body["scan"] = scan
     return request("/api/work/complete", key, body)

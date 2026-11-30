@@ -1,0 +1,68 @@
+"""libtorrent session lifecycle: creation, alert pump, exit cleanup and handle forgetting.
+
+Split from torrent.py.
+"""
+
+import atexit
+import contextlib
+import shutil
+from pathlib import Path
+
+import libtorrent as lt
+
+from pirateface import config
+from pirateface._http import user_agent as _user_agent
+from pirateface.client import alerts
+from pirateface.client.torrent_state import _handles, _lock
+
+_session = None
+
+
+def _get_session():
+    global _session
+    if _session is None:
+        debug = config.flag("PF_DEBUG")
+        _session = lt.session(
+            {
+                "listen_interfaces": config.LISTEN,
+                "user_agent": _user_agent(),
+                "alert_mask": lt.alert.category_t.all_categories if debug else lt.alert.category_t.storage_notification,
+                # The torrent goes "finished" between files and drops the web seed; reconnect in 2s, not 30s.
+                # Keep close_redundant_connections on: idle web seeds otherwise never request the next file.
+                "urlseed_wait_retry": 2,
+                # The tracker hands out a 60s interval to peers that are moving data; libtorrent's default floor is 300s.
+                "min_announce_interval": 60,
+            }
+        )
+        alerts.start_pump(_session, debug)
+    return _session
+
+
+@atexit.register
+def _cleanup():
+    if _session is None:
+        return
+    # Never block interpreter exit behind a fetch thread holding _lock: give up on the snapshot
+    # and let the OS reclaim files.
+    if not _lock.acquire(timeout=1):
+        return
+    try:
+        handles = [h for h in _handles.values() if isinstance(h, lt.torrent_handle)]
+    finally:
+        _lock.release()
+    for h in handles:
+        with contextlib.suppress(Exception):
+            path = Path(h.status().save_path) / h.torrent_file().name()
+            _session.remove_torrent(h)
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+
+
+def _forget(repo_id, handle):
+    """Forget a repo: remove its handle (best effort) and drop its state."""
+    with _lock:
+        with contextlib.suppress(Exception):
+            _get_session().remove_torrent(handle)
+        _handles.pop(repo_id, None)

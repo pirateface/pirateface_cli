@@ -12,10 +12,14 @@ from pirateface.client import api
 from pirateface.config import API, flag
 from pirateface.seed import hybrid, proofs, user
 from pirateface.work import build, checkpoint, site, state
-from pirateface.work.errors import LeaseLost, Oversize, WorkError, WorkUnreachable
+from pirateface.work.errors import LeaseHeld, LeaseLost, Oversize, WorkError, WorkUnreachable
 
 WORK_BACKOFF_MIN = 30  # the first pause after a failed lease poll or a failed job; doubles to the cap
-WORK_BACKOFF_MAX = 300  # cap: the site keeps a lease for 10 minutes, so a 5-minute pause is safe
+WORK_BACKOFF_MAX = 300  # cap for a failed poll or job; a lease the account still holds waits longer (LeaseHeld)
+# The site drops a lease after 10 minutes without a renewal, which is the number its own recovery message states.
+# Waiting past that, in one go, is the only pause a client can guarantee clears a lease it cannot release; see
+# LeaseHeld for why it cannot release it. Against another worker it buys nothing but a polite retry cadence.
+LEASE_HELD_PAUSE = 660
 
 
 @dataclass(frozen=True)
@@ -207,8 +211,10 @@ def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None):
                 # job; retrying at once would spin.
                 return False
             return resumed
-        reason = "; no matching local checkpoint was found" if lease_id else ""
-        raise WorkUnreachable(f"lease refused (409): {_said(job, 'lease already held')}{reason}")
+        if lease_id is None:
+            # 409 without a lease this client can name: nothing to wait out, so keep the shared curve.
+            raise WorkUnreachable(f"lease refused (409): {_said(job, 'lease already held')}")
+        raise LeaseHeld(f"lease refused (409): {_said(job, 'lease already held')}; no checkpoint here names it")
     if site.transient(status):
         raise WorkUnreachable(f"lease refused ({status}): {_said(job, 'request failed')}")
     if status != 200:
@@ -275,6 +281,19 @@ def _step(args, loop, key, trackers, max_bytes, max_download_rate):
             loop = LoopState(None, backoff)
         else:
             listed = _work_once(key, trackers, args.name, max_bytes, max_download_rate)
+    except LeaseHeld as e:
+        if args.once:
+            sys.exit(f"error: {e}")
+        # A lease poll may count as activity, so retrying inside the lapse can hold the lease open forever: wait
+        # it out in one go, sending nothing, so the next poll cannot refresh it. There is no lease checkpoint to
+        # carry here: one present at startup is resumed before the loop, so this arm only ever runs without one.
+        return Outcome(
+            NextAction.RETRY,
+            LoopState(None, backoff.reset()),
+            message=f"error: {e}. Asking again in {LEASE_HELD_PAUSE} s.",
+            sleep=LEASE_HELD_PAUSE,
+            stderr=True,
+        )
     except (WorkUnreachable, Oversize) as e:
         try:
             pending = state.load(args.name)

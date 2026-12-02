@@ -81,6 +81,10 @@ def seed_listed(repo, src, key, per_file=False):
     write_bytes(torrent_path, data)
     rest = "" if have == len(paths) else "; the client downloads the rest"
     print(f"==> {repo} is on Pirate Face. You have {have} of its {len(paths)} files{rest}.")
+    if not v2 and not single and 0 < have < len(paths):
+        print(
+            f"    This listing is v1 only. Pieces that cross a file edge also hold the next file's bytes, so the client fetches those too and rewrites the edges of your files with the same bytes (your files stay intact). To seed only your files, rebuild it as a hybrid from a complete copy: pf seed --upgrade {repo}"
+        )
     upgrade.nudge(repo, name)
     submit.start_seeding(repo, data, save_dir, v1, v2, name, trackers, torrent_path, wait=False, per_file=per_file)
     if per_file:

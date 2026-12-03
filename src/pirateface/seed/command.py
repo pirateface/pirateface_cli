@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 
+from pirateface import magnet
 from pirateface._atomic import write_bytes
 from pirateface._regex import COMMIT_ANY, REPO_STRICT, WEIGHT
 from pirateface.client import api, torrent
@@ -132,6 +133,23 @@ def run(args):
     try:
         if args.cmd == "submit":
             submit.submit(args)
+        elif args.repo_id and (m := magnet.target_magnet(args.repo_id)):
+            if args.revision:
+                raise SeedError("--revision can't be used with a magnet or infohash")
+            if (
+                args.update_trackers
+                or args.update_per_file
+                or args.hf_cache
+                or args.from_cache
+                or args.upgrade
+                or args.mine
+            ):
+                raise SeedError("a magnet or infohash can't be combined with other seed modes")
+            if not args.folder:
+                raise SeedError("a magnet or infohash needs a folder: pf seed <magnet> FOLDER")
+            if not Path(args.folder).is_dir():
+                raise SeedError(f"{args.folder} is not a folder")
+            magnet.seed(m, args.folder)
         elif args.update_trackers:
             update_trackers()
         elif args.update_per_file:
@@ -152,6 +170,8 @@ def run(args):
 
             cache.seed_cache(args.per_file)
         elif args.repo_id:
+            if not REPO_STRICT.fullmatch(args.repo_id):
+                raise SeedError(magnet.NOT_A_TARGET.format(target=args.repo_id))
             seed(args.repo_id, args.folder, args.revision, args.per_file)
         else:
             raise SeedError(

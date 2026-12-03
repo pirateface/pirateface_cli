@@ -80,8 +80,8 @@ def _main():
         description=(
             "Get a model, seed it, then add the layers the swarm can use.\n"
             "\n"
-            "  pf download org/model        swarm, then Hugging Face for the rest\n"
-            "  pf seed org/model            seed the listing, or submit it and seed\n"
+            "  pf download <repo|magnet>    swarm, then Hugging Face -- or the DHT from a magnet\n"
+            "  pf seed <repo|magnet>        seed the listing, or submit it -- or a magnet, over the DHT only\n"
             "  pf seed --update-per-file    per-file swarms for what you already seed\n"
             "  pf seed --upgrade org/model  v1 only becomes hybrid v1+v2\n"
             "  pf work --once               one queued model, from Hugging Face\n"
@@ -95,8 +95,13 @@ def _main():
 
     p.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     sub = p.add_subparsers(dest="cmd", required=True, title="commands")
-    d = sub.add_parser("download", help="get a model into the Hugging Face cache")
-    d.add_argument("repo_id")
+    d = sub.add_parser(
+        "download",
+        help="get a model into the Hugging Face cache",
+        description="A magnet or infohash is fetched over the DHT from peers only: no Pirate Face tracker, index or "
+        "Hugging Face fallback, and the files are not checked against any listing.",
+    )
+    d.add_argument("repo_id", help="a repo id, or a magnet:? URI or bare infohash (40-hex v1, 64-hex v2)")
     d.add_argument("--revision")
     d.add_argument("--local-dir", help="put the files in this folder instead of the Hugging Face cache")
     d.add_argument("--hf-first", action="store_true", help="Hugging Face first, the swarm only when it fails")
@@ -104,12 +109,19 @@ def _main():
         "seed",
         help="seed it on Pirate Face, or submit it and seed it",
         description="Seeds the model if Pirate Face lists it. Otherwise builds the torrent, checks it against "
-        "Hugging Face, adds it to your torrent client and submits it. Files are only read, never changed or uploaded.",
+        "Hugging Face, adds it to your torrent client and submits it. Files are only read, never changed or uploaded.\n"
+        "\n"
+        "A magnet or infohash is seeded over the DHT only; the Pirate Face tracker only serves listed models, so it adds "
+        "no peers and this does not count toward your contribution. Its FOLDER is the folder that holds the torrent's "
+        "top folder, as --local-dir is for download, and qBittorrent writes any missing pieces.",
     )
     model = s.add_argument_group("model")
-    model.add_argument("repo_id", nargs="?", help="Hugging Face id, author/model")
+    model.add_argument("repo_id", nargs="?", help="Hugging Face id, author/model, or a magnet:? URI or infohash")
     model.add_argument(
-        "folder", nargs="?", help="the model's files (default: the Hugging Face cache, downloading if needed)"
+        "folder",
+        nargs="?",
+        help="the model's files (default: the Hugging Face cache, downloading if needed); for a magnet or infohash, "
+        "the folder that holds the torrent's top folder",
     )
     model.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
     model.add_argument(
@@ -277,13 +289,30 @@ def _main():
     if args.cmd == "dedupe":
         return dedupe.run(args)
 
+    from pirateface import magnet, ui
+    from pirateface._regex import REPO_STRICT
+    from pirateface.client.files import Unavailable
+
+    if not (m := magnet.target_magnet(args.repo_id)):
+        if not REPO_STRICT.fullmatch(args.repo_id or ""):
+            sys.exit(f"error: {magnet.NOT_A_TARGET.format(target=args.repo_id)}")
+    else:
+        if args.revision:
+            sys.exit("error: --revision can't be used with a magnet or infohash")
+        if args.hf_first:
+            sys.exit("error: --hf-first can't be used with a magnet or infohash")
+        try:
+            magnet.download(m, args.local_dir)
+        except (
+            TimeoutError,
+            RuntimeError,
+            Unavailable,
+        ) as e:  # timeout, unsafe path, torrent error: a message, not a stack trace
+            sys.exit(f"error: {e}")
+        return
+
     from huggingface_hub import snapshot_download
 
-    from pirateface import ui
-    from pirateface._regex import REPO_STRICT
-
-    if not REPO_STRICT.fullmatch(args.repo_id):
-        sys.exit("error: the repo must look like author/model")
     if args.hf_first:
         os.environ["PF_HF_FIRST"] = "1"
     try:

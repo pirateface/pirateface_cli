@@ -309,8 +309,6 @@ def _main():
 
     from huggingface_hub import snapshot_download
 
-    if not REPO_STRICT.fullmatch(args.repo_id):
-        sys.exit("error: the repo must look like author/model")
     if args.hf_first:
         os.environ["PF_HF_FIRST"] = "1"
     try:

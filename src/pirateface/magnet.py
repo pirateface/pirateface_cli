@@ -46,7 +46,6 @@ NOT_A_TARGET = (
 
 def _wait_metadata(h):
     def _timeout():
-        _get_session().remove_torrent(h)
         raise TimeoutError("no peer sent the file list in time")
 
     _wait_until(lambda: h.status().has_metadata, config.METADATA_TIMEOUT, _timeout, sleep=0.2)
@@ -123,21 +122,12 @@ def seed(magnet, folder):
         raise clients.qbittorrent_unreachable() from e
     try:
         qbt.add_magnet(magnet, str(Path(folder)))
-        hashes = lt.parse_magnet_uri(magnet).info_hashes
-        wanted = {h for h in (str(hashes.v1).lower(), str(hashes.v2).lower()) if h and h.strip("0")}
-        deadline = time.monotonic() + config.METADATA_TIMEOUT
-        found = None
-        while time.monotonic() < deadline:
-            found = qbt.find(*wanted)
-            # A magnet lists at once in metaDL (named by its hash); wait for metadata before rechecking.
-            if found and str(found.get("state", "")).casefold() != "metadl":
-                break
-            time.sleep(1)
-        if not found or str(found.get("state", "")).casefold() == "metadl":
-            raise user.SeedError("qBittorrent did not resolve the magnet's metadata in time")
-        qbt.call("torrents/recheck", {"hashes": found["hash"]})
     except (RuntimeError, OSError) as e:
         raise user.SeedError(str(e)) from e
-    name = found["name"]
-    print(f"==> {name} added to qBittorrent with the files in {folder}. It rechecks, then seeds.")
+    hashes = lt.parse_magnet_uri(magnet).info_hashes
+    infohash = str(hashes.v1) if hashes.has_v1() else str(hashes.v2)
+    print(
+        f"==> {infohash} added to qBittorrent with the files in {folder}. "
+        "qBittorrent fetches the file list over the DHT, checks the files, then seeds."
+    )
     print("    a magnet or infohash is seeded over the DHT only; the Pirate Face tracker adds no peers here.")

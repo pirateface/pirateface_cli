@@ -112,12 +112,16 @@ def _main():
         "Hugging Face, adds it to your torrent client and submits it. Files are only read, never changed or uploaded.\n"
         "\n"
         "A magnet or infohash is seeded over the DHT only; the Pirate Face tracker only serves listed models, so it adds "
-        "no peers and this does not count toward your contribution.",
+        "no peers and this does not count toward your contribution. Its FOLDER is the folder that holds the torrent's "
+        "top folder, as --local-dir is for download, and qBittorrent writes any missing pieces.",
     )
     model = s.add_argument_group("model")
     model.add_argument("repo_id", nargs="?", help="Hugging Face id, author/model, or a magnet:? URI or infohash")
     model.add_argument(
-        "folder", nargs="?", help="the model's files (default: the Hugging Face cache, downloading if needed)"
+        "folder",
+        nargs="?",
+        help="the model's files (default: the Hugging Face cache, downloading if needed); for a magnet or infohash, "
+        "the folder that holds the torrent's top folder",
     )
     model.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
     model.add_argument(

@@ -26,12 +26,21 @@ def target_magnet(target):
     """A magnet URI for `target`, or None if it is not a magnet or a bare infohash."""
     t = (target or "").strip()
     if MAGNET_RE.match(t):
+        try:
+            lt.parse_magnet_uri(t)
+        except Exception:
+            return None
         return t
     if INFOHASH_V1_RE.fullmatch(t):
         return f"magnet:?xt=urn:btih:{t.lower()}"
     if INFOHASH_V2_RE.fullmatch(t):
         return f"magnet:?xt=urn:btmh:1220{t.lower()}"
     return None
+
+
+NOT_A_TARGET = (
+    "{target} is neither a repo id (author/model), a valid magnet URI or a bare infohash (40-hex v1, 64-hex v2)"
+)
 
 
 def _wait_metadata(h):

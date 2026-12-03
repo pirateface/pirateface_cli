@@ -19,15 +19,30 @@ _resume_cv = threading.Condition()
 
 _NOISY = ("PIECE", "HAVE", "REQUEST", "picker", "ALLOWED_FAST", "dht", "portmap", "stats", "block")
 
+_pump_stop = threading.Event()
+_pump_thread = None
+
 
 def start_pump(session, debug):
-    threading.Thread(target=_pump, args=(session, debug), daemon=True).start()
+    global _pump_thread
+    _pump_thread = threading.Thread(target=_pump, args=(session, debug), daemon=True)
+    _pump_thread.start()
+
+
+def stop_pump(timeout=3):
+    """Stop the pump thread, so the session can be destroyed in the main thread at exit."""
+    global _pump_thread
+    _pump_stop.set()
+    if _pump_thread is not None:
+        _pump_thread.join(timeout)
+    _pump_thread = None
+    _pump_stop.clear()
 
 
 def _pump(session, debug):
     """The only reader of libtorrent's alerts."""
-    while True:
-        session.wait_for_alert(1000)
+    while not _pump_stop.is_set():
+        session.wait_for_alert(500)
         for a in session.pop_alerts():
             if isinstance(a, lt.cache_flushed_alert):
                 with _flush:

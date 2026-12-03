@@ -288,7 +288,10 @@ def _main():
     from pirateface import magnet, ui
     from pirateface._regex import REPO_STRICT
 
-    if (m := magnet.target_magnet(args.repo_id)):
+    if not (m := magnet.target_magnet(args.repo_id)):
+        if not REPO_STRICT.fullmatch(args.repo_id or ""):
+            sys.exit(f"error: {magnet.NOT_A_TARGET.format(target=args.repo_id)}")
+    else:
         if args.revision:
             sys.exit("error: --revision can't be used with a magnet or infohash")
         if args.hf_first:

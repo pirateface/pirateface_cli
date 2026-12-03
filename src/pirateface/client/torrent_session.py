@@ -58,6 +58,19 @@ def _cleanup():
                 shutil.rmtree(path, ignore_errors=True)
             else:
                 path.unlink(missing_ok=True)
+    close()
+
+
+def close():
+    """Stop the alert pump, then drop the session so it is destroyed in the main thread at exit.
+
+    A live session with a blocked daemon pump thread aborts the interpreter in finalization.
+    """
+    global _session
+    if _session is None:
+        return
+    alerts.stop_pump()
+    _session = None
 
 
 def _forget(repo_id, handle):

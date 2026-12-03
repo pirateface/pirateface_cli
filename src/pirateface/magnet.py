@@ -7,13 +7,14 @@ waited for, the unsafe-path refusal is the same as the site path's, then every f
 
 import re
 import time
+import urllib.error
 from pathlib import Path
 
 import libtorrent as lt
 
 from pirateface import config, ui
-from pirateface.client import alerts, torrent_meta
-from pirateface.client.files import real_files
+from pirateface.client import alerts
+from pirateface.client.files import Unsafe, files_in, real_files
 from pirateface.client.torrent_helpers import _wait_until
 from pirateface.client.torrent_session import _get_session
 
@@ -28,8 +29,8 @@ def target_magnet(target):
     if MAGNET_RE.match(t):
         try:
             lt.parse_magnet_uri(t)
-        except Exception:
-            return None
+        except RuntimeError:
+            return None  # libtorrent refuses a bad magnet URI
         return t
     if INFOHASH_V1_RE.fullmatch(t):
         return f"magnet:?xt=urn:btih:{t.lower()}"
@@ -93,8 +94,12 @@ def download(magnet, local_dir):
     atp.save_path = str(local_dir) if local_dir else "."
     h = _get_session().add_torrent(atp)
     _wait_metadata(h)
-    saved = Path(config.CACHE_DIR) / "torrents" / f"{atp.info_hashes.v1}.torrent"
-    torrent_meta._check_listing(magnet, h, saved)
+    info = lt.bdecode(h.torrent_file().info_section())
+    try:
+        files_in(info)  # the decoded info dict: no re-encode, and the result is only used to refuse
+    except Unsafe:
+        _get_session().remove_torrent(h)
+        raise
     ti = h.torrent_file()
     fs = ti.files()
     real = real_files(fs)
@@ -114,7 +119,7 @@ def seed(magnet, folder):
         qbt = clients.QBittorrent()
     except clients.LoginRefused as e:
         raise user.SeedError(str(e)) from e
-    except Exception as e:
+    except (urllib.error.URLError, OSError) as e:
         raise clients.qbittorrent_unreachable() from e
     qbt.add_magnet(magnet, str(Path(folder)))
     hashes = lt.parse_magnet_uri(magnet).info_hashes

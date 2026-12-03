@@ -287,6 +287,7 @@ def _main():
 
     from pirateface import magnet, ui
     from pirateface._regex import REPO_STRICT
+    from pirateface.client.files import Unavailable
 
     if not (m := magnet.target_magnet(args.repo_id)):
         if not REPO_STRICT.fullmatch(args.repo_id or ""):
@@ -298,7 +299,11 @@ def _main():
             sys.exit("error: --hf-first can't be used with a magnet or infohash")
         try:
             magnet.download(m, args.local_dir)
-        except Exception as e:  # timeout, unsafe path, torrent error: a message, not a stack trace
+        except (
+            TimeoutError,
+            RuntimeError,
+            Unavailable,
+        ) as e:  # timeout, unsafe path, torrent error: a message, not a stack trace
             sys.exit(f"error: {e}")
         return
 

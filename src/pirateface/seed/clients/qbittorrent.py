@@ -117,6 +117,17 @@ class QBittorrent:
         if answer == "Fails.":
             raise RuntimeError("qBittorrent did not take the magnets")
 
+    def add_magnet(self, magnet, save_dir):
+        """Add one magnet with the given save path. qBittorrent fetches its metadata from the swarm and
+        seeds it; trackers named in the magnet's `tr` are announced to, and none are added."""
+        b = uuid.uuid4().hex
+        body = _multipart_body(
+            b, [(_field(b, "savepath"), f"{save_dir}\r\n"), (_field(b, "urls"), f"{magnet}\r\n")]
+        )
+        answer = self.call("torrents/add", body=body, content_type=f"multipart/form-data; boundary={b}").strip()
+        if answer == "Fails.":
+            raise RuntimeError("qBittorrent did not take the magnet")
+
     def add(self, data, save_dir, skip_checking=False, paused=None, stopped=None):
         b = uuid.uuid4().hex
         fields = [(_field(b, "savepath"), f"{save_dir}\r\n")]

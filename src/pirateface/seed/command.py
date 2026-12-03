@@ -147,6 +147,8 @@ def run(args):
                 raise SeedError("a magnet or infohash can't be combined with other seed modes")
             if not args.folder:
                 raise SeedError("a magnet or infohash needs a folder: pf seed <magnet> FOLDER")
+            if not Path(args.folder).is_dir():
+                raise SeedError(f"{args.folder} is not a folder")
             magnet.seed(m, args.folder)
         elif args.update_trackers:
             update_trackers()

@@ -5,6 +5,7 @@ The torrent is added to the shared libtorrent session (DHT is on by libtorrent's
 waited for, the unsafe-path refusal is the same as the site path's, then every file is downloaded.
 """
 
+import contextlib
 import re
 import time
 import urllib.error
@@ -92,24 +93,29 @@ def _wait_download(h, ti, real, total):
 def download(magnet, local_dir):
     atp = lt.parse_magnet_uri(magnet)
     atp.save_path = str(local_dir) if local_dir else "."
+    atp.flags |= lt.torrent_flags.default_dont_download  # the refusal waits for metadata before any piece moves
     h = _get_session().add_torrent(atp)
-    _wait_metadata(h)
-    info = lt.bdecode(h.torrent_file().info_section())
     try:
-        files_in(info)  # the decoded info dict: no re-encode, and the result is only used to refuse
-    except Unsafe:
-        _get_session().remove_torrent(h)
-        raise
-    ti = h.torrent_file()
-    fs = ti.files()
-    real = real_files(fs)
-    total = sum(fs.file_size(i) for i in real)
-    ui.banner(ti.name(), len(real), total, "the DHT")
-    h.prioritize_files([4] * ti.num_files())
-    h.prioritize_pieces([4] * ti.num_pieces())
-    _wait_download(h, ti, real, total)
-    alerts.flush_to_disk(h)
-    print(Path(atp.save_path) / ti.name())
+        _wait_metadata(h)
+        info = lt.bdecode(h.torrent_file().info_section())
+        try:
+            files_in(info)  # the decoded info dict: no re-encode, and the result is only used to refuse
+        except Unsafe:
+            _get_session().remove_torrent(h)
+            raise
+        ti = h.torrent_file()
+        fs = ti.files()
+        real = real_files(fs)
+        total = sum(fs.file_size(i) for i in real)
+        ui.banner(ti.name(), len(real), total, "the DHT")
+        h.prioritize_files([4] * ti.num_files())
+        h.prioritize_pieces([4] * ti.num_pieces())
+        _wait_download(h, ti, real, total)
+        alerts.flush_to_disk(h)
+        print(Path(atp.save_path) / ti.name())
+    finally:
+        with contextlib.suppress(Exception):
+            _get_session().remove_torrent(h)
 
 
 def seed(magnet, folder):
@@ -121,19 +127,23 @@ def seed(magnet, folder):
         raise user.SeedError(str(e)) from e
     except (urllib.error.URLError, OSError) as e:
         raise clients.qbittorrent_unreachable() from e
-    qbt.add_magnet(magnet, str(Path(folder)))
-    hashes = lt.parse_magnet_uri(magnet).info_hashes
-    wanted = {h for h in (str(hashes.v1).lower(), str(hashes.v2).lower()) if h and h.strip("0")}
-    deadline = time.monotonic() + config.METADATA_TIMEOUT
-    name = ""
-    while time.monotonic() < deadline:
-        found = qbt.find(*wanted)
-        if found:
-            qbt.call("torrents/recheck", {"hashes": found["hash"]})
-            name = found["name"]
-            break
-        time.sleep(1)
-    if not name:
-        raise user.SeedError("qBittorrent did not resolve the magnet's metadata in time")
+    try:
+        qbt.add_magnet(magnet, str(Path(folder)))
+        hashes = lt.parse_magnet_uri(magnet).info_hashes
+        wanted = {h for h in (str(hashes.v1).lower(), str(hashes.v2).lower()) if h and h.strip("0")}
+        deadline = time.monotonic() + config.METADATA_TIMEOUT
+        found = None
+        while time.monotonic() < deadline:
+            found = qbt.find(*wanted)
+            # A magnet lists at once in metaDL (named by its hash); wait for metadata before rechecking.
+            if found and str(found.get("state", "")).casefold() != "metadl":
+                break
+            time.sleep(1)
+        if not found or str(found.get("state", "")).casefold() == "metadl":
+            raise user.SeedError("qBittorrent did not resolve the magnet's metadata in time")
+        qbt.call("torrents/recheck", {"hashes": found["hash"]})
+    except (RuntimeError, OSError) as e:
+        raise user.SeedError(str(e)) from e
+    name = found["name"]
     print(f"==> {name} added to qBittorrent with the files in {folder}. It rechecks, then seeds.")
     print("    a magnet or infohash is seeded over the DHT only; the Pirate Face tracker adds no peers here.")

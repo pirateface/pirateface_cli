@@ -69,7 +69,8 @@ def close():
     global _session
     if _session is None:
         return
-    alerts.stop_pump()
+    with contextlib.suppress(BaseException):  # exit teardown: a half-dead pump must not print a traceback
+        alerts.stop_pump()
     _session = None
 
 

@@ -5,7 +5,6 @@ The torrent is added to the shared libtorrent session (DHT is on by libtorrent's
 waited for, the unsafe-path refusal is the same as the site path's, then every file is downloaded.
 """
 
-import contextlib
 import re
 import time
 import urllib.error
@@ -15,7 +14,7 @@ import libtorrent as lt
 
 from pirateface import config, ui
 from pirateface.client import alerts
-from pirateface.client.files import Unsafe, files_in, real_files
+from pirateface.client.files import files_in, real_files
 from pirateface.client.torrent_helpers import _wait_until
 from pirateface.client.torrent_session import _get_session
 
@@ -98,11 +97,7 @@ def download(magnet, local_dir):
     try:
         _wait_metadata(h)
         info = lt.bdecode(h.torrent_file().info_section())
-        try:
-            files_in(info)  # the decoded info dict: no re-encode, and the result is only used to refuse
-        except Unsafe:
-            _get_session().remove_torrent(h)
-            raise
+        files_in(info)  # the decoded info dict: no re-encode, and the result is only used to refuse
         ti = h.torrent_file()
         fs = ti.files()
         real = real_files(fs)
@@ -114,8 +109,7 @@ def download(magnet, local_dir):
         alerts.flush_to_disk(h)
         print(Path(atp.save_path) / ti.name())
     finally:
-        with contextlib.suppress(Exception):
-            _get_session().remove_torrent(h)
+        _get_session().remove_torrent(h)
 
 
 def seed(magnet, folder):

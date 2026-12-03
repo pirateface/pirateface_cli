@@ -32,6 +32,8 @@ def _get_session():
                 "urlseed_wait_retry": 2,
                 # The tracker hands out a 60s interval to peers that are moving data; libtorrent's default floor is 300s.
                 "min_announce_interval": 60,
+                # The session destructor waits on UPnP unmapping the router port, which can take 20s+ and outlast Ctrl-C.
+                "enable_upnp": False,
             }
         )
         alerts.start_pump(_session, debug)
@@ -69,9 +71,12 @@ def close():
     global _session
     if _session is None:
         return
-    with contextlib.suppress(BaseException):  # exit teardown: a half-dead pump must not print a traceback
+    try:
         alerts.stop_pump()
-    _session = None
+    except KeyboardInterrupt:
+        pass  # Ctrl-C landing in the pump join at exit
+    finally:
+        _session = None
 
 
 def _forget(repo_id, handle):

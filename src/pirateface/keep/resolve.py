@@ -37,7 +37,7 @@ def witness(repo):
     entries = answer.get("entries") if isinstance(answer.get("entries"), list) else []
     files = answer.get("files") if isinstance(answer.get("files"), list) else []
     return {
-        "entry": next((e for e in entries if isinstance(e, dict)), None),
+        "entry": next((e for e in entries if isinstance(e, dict) and str(e.get("repoId", "")).lower() == repo), None),
         "files": [f for f in files if isinstance(f, dict)],
         "filesTruncated": answer.get("filesTruncated") is True,
         "withheld": answer.get("withheld") is True,
@@ -76,9 +76,8 @@ def resolve(args):
     w = witness(repo)
     shown = w if isinstance(w, dict) else None
     provenance = "unreachable" if shown is None else "ok" if shown["entry"] else "none"
-    if (
-        shown and shown["withheld"]
-    ):  # pending an owner decision: a model Pirate Face withholds gets no DHT lookup and no magnet
+    # a model Pirate Face withholds: the witness lines and the withheld line, no DHT lookup and no magnet
+    if shown and shown["withheld"]:
         if args.json:
             print(json.dumps({"repo": repo, "provenance": provenance, "witness": shown, "withheld": True}, indent=2))
             return 1

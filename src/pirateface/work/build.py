@@ -5,12 +5,12 @@ import time
 from pirateface import ui
 from pirateface.seed import hybrid
 from pirateface.work import checkpoint, source
-from pirateface.work.errors import WorkError
+from pirateface.work.errors import WorkError, WorkUnreachable
 from pirateface.work.renewal import Lease
 from pirateface.work.resumable_hash import ResumableSHA256
 
 
-def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *, saved=None):
+def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *, saved=None, lease=None):
     """Stream a job with piece checkpoints or file-boundary checkpoints."""
     repo, revision = job["repoId"], job["revision"]
     files = checkpoint.sorted_files(job["files"])
@@ -41,8 +41,14 @@ def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *,
         blocks.keep(kept)
         if partial:
             blocks.verify_partial(partial["path"], bytes.fromhex(partial["roots"]), plen)
-    lease = Lease(key, job["leaseId"], total, name)
-    lease.renew()  # confirm we hold the lease before streaming
+    if lease is None:
+        lease = Lease(key, job["leaseId"], total, name)
+    if lease.renew() == 0:
+        # One bounded retry: a brief blip should not cost the whole job. Fail fast only if the retry also
+        # returns 0, instead of riding out the grace window before streaming.
+        time.sleep(2)
+        if lease.renew() == 0:
+            raise WorkUnreachable(f"could not reach the site to renew the lease for {job['repoId']}")
     lease.start()
     progress = ui.work_progress(total)
     rate_limiter = source.RateLimiter(max_download_rate) if max_download_rate is not None else None
@@ -118,7 +124,8 @@ def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *,
             on_piece=on_piece if piece_checkpoints else None,
         )
     finally:
-        lease.stop()
+        # The lease is stopped by the caller (the job loop) once proofs.answer() has run, so the
+        # heartbeat stays alive through the proof upload.
         progress.close()
     lease.renew()  # the last renewal before the result is submitted
     for f in files:

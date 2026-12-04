@@ -48,8 +48,10 @@ def _print_witness(repo, w, files):
         return
     sizes = [f.get("size") for f in w["files"]]
     known = sum(n for n in sizes if isinstance(n, int))
-    total = ("at least " if None in sizes else "") + ui._mb(known)
-    facts = (f"revision {str(e.get('revision', ''))[:7]}", *((f"{len(sizes)} files", total) if sizes else ()))
+    some = "at least " if w["filesTruncated"] else ""
+    count = f"{some}{len(sizes)} file" + ("" if len(sizes) == 1 else "s")
+    total = ("at least " if some or None in sizes else "") + ui._mb(known)
+    facts = (f"revision {str(e.get('revision', ''))[:7]}", *((count, total) if sizes else ()))
     print(f"Published by {str(e.get('repoId') or repo).split('/')[0]} on Hugging Face")
     print(f"Witnessed by Pirate Face on {str(e.get('witnessedAt', ''))[:10]} ({', '.join(facts)})")
     for f in w["files"] if files else []:

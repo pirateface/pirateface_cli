@@ -17,15 +17,16 @@ _WITNESS_TIMEOUT = 10
 
 
 def witness(repo):
-    """The newest provenance entry Pirate Face holds for repo: a dict, None for no record, or the reason it
-    could not be read. Filtered here too, since a site without ?repo= answers with its whole feed."""
+    """The newest provenance entry Pirate Face holds for repo, with the files it saw: a dict, None for no record
+    (a 400 for a bad id, no entries, or an answer that is not about this repo), or the reason it could not be read."""
     try:
         status, body = _get(f"{API}/api/provenance?repo={urllib.parse.quote(repo, safe='/')}", _WITNESS_TIMEOUT)
-        found = json.loads(body).get("entries") if status < 400 else []
+        answer = json.loads(body) if status < 400 else {}
+        entries = answer.get("entries") if str(answer.get("repo", "")).lower() == repo else None
     except Exception:  # Unreachable, a body that is not JSON or not an object
         return f"could not reach {API}"
-    mine = [e for e in found or [] if isinstance(e, dict) and str(e.get("repoId", "")).lower() == repo]
-    return max(mine, key=lambda e: str(e.get("witnessedAt", "")), default=None)
+    newest = max(entries or [], key=lambda e: str(e.get("witnessedAt", "")), default=None)
+    return newest and {**newest, "files": answer.get("files") or []}
 
 
 def _print_witness(repo, w, files):
@@ -34,14 +35,13 @@ def _print_witness(repo, w, files):
     if not isinstance(w, dict):
         print(f"no witness record for {repo} at Pirate Face" + (f" ({w})" if w else ""))
         return
-    listed = w.get("files") if isinstance(w.get("files"), list) else []
-    count = len(listed) or w.get("weightFiles")
+    count = w.get("weightFiles")
     size = ui._mb(w["sizeBytes"]) if isinstance(w.get("sizeBytes"), int) else None
-    facts = ", ".join(x for x in (f"revision {str(w.get('revision', ''))[:7]}", count and f"{count} files", size) if x)
-    print(f"Published by {w['repoId'].split('/')[0]} on Hugging Face")
-    print(f"Witnessed by Pirate Face on {str(w.get('witnessedAt', ''))[:10]} ({facts})")
-    for f in listed if files else []:
-        print(f"    {f.get('sha256', '-')}  {f.get('size', '-')}  {f.get('path', '')}")
+    facts = (f"revision {str(w.get('revision', ''))[:7]}", count is not None and f"{count} weight files", size)
+    print(f"Published by {str(w.get('repoId') or repo).split('/')[0]} on Hugging Face")
+    print(f"Witnessed by Pirate Face on {str(w.get('witnessedAt', ''))[:10]} ({', '.join(x for x in facts if x)})")
+    for f in w["files"] if files else []:
+        print(f"    {f.get('sha256', '-')}  {f.get('size', '-'):>12}  {f.get('path', '')}")
 
 
 def resolve(args):

@@ -109,6 +109,7 @@ def _main():
     s = sub.add_parser(
         "seed",
         help="seed it on Pirate Face, or submit it and seed it",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Seeds the model if Pirate Face lists it. Otherwise builds the torrent, checks it against "
         "Hugging Face, adds it to your torrent client and submits it. Files are only read, never changed or uploaded.\n"
         "\n"

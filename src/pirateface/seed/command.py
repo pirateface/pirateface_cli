@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from pirateface import magnet
+from pirateface import magnet, ui
 from pirateface._atomic import write_bytes
 from pirateface._regex import COMMIT_ANY, REPO_STRICT, WEIGHT
 from pirateface.client import api, torrent
@@ -150,6 +150,7 @@ def run(args):
             if not Path(args.folder).is_dir():
                 raise SeedError(f"{args.folder} is not a folder")
             magnet.seed(m, args.folder)
+            ui.star_hint()
         elif args.update_trackers:
             update_trackers()
         elif args.update_per_file:

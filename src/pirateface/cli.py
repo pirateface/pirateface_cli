@@ -322,6 +322,7 @@ def _main():
             Unavailable,
         ) as e:  # timeout, unsafe path, torrent error: a message, not a stack trace
             sys.exit(f"error: {e}")
+        ui.star_hint()
         return
 
     from huggingface_hub import snapshot_download
@@ -334,3 +335,4 @@ def _main():
         sys.exit(f"error: {e}")
     ui.download_summary()
     print(path)
+    ui.star_hint()

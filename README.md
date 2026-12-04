@@ -49,9 +49,10 @@ pf index --add    # add every magnet in the index to qBittorrent, your seeding t
 ```sh
 pf keep publish FILE.torrent --repo org/model   # add it to the pointer, refresh every 30 min until Ctrl-C
 pf keep resolve org/model                       # the magnets the pointer holds
+pf keep resolve org/model --files               # with Pirate Face's witness record and each file's sha256
 ```
 
-A pointer keeps up to 4 torrents, newest first; publishing keeps what others published. Anyone can write it, so it is a way to find a torrent, not proof of where it came from: your torrent client checks every piece against the infohash it names. Keep the files seeded (for example `pf seed <magnet> FOLDER`), or the pointer leads nowhere.
+A pointer keeps up to 4 torrents, newest first; publishing keeps what others published. Anyone can write it, so it is a way to find a torrent, not proof of where it came from: your torrent client checks every piece against the infohash it names. Keep the files seeded (for example `pf seed <magnet> FOLDER`), or the pointer leads nowhere. `resolve` first prints the witness record Pirate Face holds for the id, if any (the revision, file count and size it saw on Hugging Face), then the pointer and the commands to download, seed and republish it.
 
 ## Settings
 

@@ -36,11 +36,13 @@ def register(subparsers):
     pub.add_argument("--once", action="store_true", help="publish once and exit")
     res = sub.add_parser(
         "resolve",
-        help="print the magnets the DHT holds for a repo id",
-        description=f"Prints each entry of the repo id's pointer and its magnet. This is a {resolve.WARNING}.",
+        help="print Pirate Face's witness record and the magnets the DHT holds for a repo id",
+        description="Prints Pirate Face's newest witness record for the repo id, if it has one, then each entry "
+        f"of the repo id's pointer with its magnet and how to fetch it. The pointer is a {resolve.WARNING}.",
     )
     res.add_argument("repo", help="Hugging Face id, author/model")
     res.add_argument("--json", action="store_true", help="print JSON")
+    res.add_argument("--files", action="store_true", help="also print each witnessed file's sha256")
     return p
 
 

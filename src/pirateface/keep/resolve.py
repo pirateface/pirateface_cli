@@ -62,6 +62,7 @@ def resolve(args):
         return 0 if listed else 1
     _print_witness(repo, w, args.files)
     if not listed:
+        sys.stdout.flush()  # the witness block first, even when stdout is a pipe
         print(f"no pointer for {repo} on the DHT", file=sys.stderr)
         return 1
     from pirateface import ui

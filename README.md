@@ -25,6 +25,7 @@ pf restore PATH            # upload .torrent files to fix a listing whose magnet
 pf index [--sync]          # the cached magnet index: what it holds, and mirror the newest build
 pf find-model FILE         # which listed models hold this file (sha256)
 pf keep publish|resolve    # a model's magnet on the DHT, found by its repo id
+pf origin <path...>        # where local files came from (--index for a trust-index.jsonl.gz offline)
 pf dedupe                  # duplicate Hugging Face cache blobs (--apply to hardlink, default dry run)
 ```
 

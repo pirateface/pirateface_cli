@@ -4,7 +4,7 @@ from pirateface.seed.user import SeedError
 
 TERMS_VERSION = "2026-09-18.2"
 
-UPGRADE = "uvx -p 3.13 --from pirateface@latest pf ..., or pipx upgrade pirateface, or pip install -U pirateface"
+UPGRADE = "uvx -p 3.13 --from pirateface@latest pf ..., or uv tool upgrade pirateface, or uv pip install -U pirateface"
 
 
 def start_seeding(repo, data, save_dir, v1, v2, name, trackers, torrent_path, wait, per_file=False):

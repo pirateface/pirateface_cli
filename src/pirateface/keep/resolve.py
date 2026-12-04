@@ -19,7 +19,7 @@ def resolve(args):
     found = alerts.dht_get(_get_session(), public_key, key.SALT, _RESOLVE_TIMEOUT)
     listed = record.entries(found[1], repo) if found else []
     if not listed:
-        print(f"no pointer for {repo} on the DHT (looked for {_RESOLVE_TIMEOUT}s)", file=sys.stderr)
+        print(f"no pointer for {repo} on the DHT", file=sys.stderr)
         return 1
     for e in listed:
         e["magnet"] = record.magnet_of(e)

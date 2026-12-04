@@ -20,7 +20,11 @@ def describe(target):
     """The entry for a .torrent file, magnet or infohash. A magnet's file list comes over the DHT when a peer
     sends it in time; otherwise the entry is the infohash and the magnet's name."""
     if target.lower().endswith(".torrent") and Path(target).is_file():
-        e = record.from_torrent_info(lt.torrent_info(target))
+        try:
+            ti = lt.torrent_info(target)
+        except RuntimeError as err:  # libtorrent's error for a file it cannot parse
+            raise ValueError(f"{target} is not a valid .torrent file: {err}") from err
+        e = record.from_torrent_info(ti)
     elif m := magnet.target_magnet(target):
         try:
             with magnet.with_metadata(m, tempfile.gettempdir()) as h:
@@ -39,6 +43,8 @@ def describe(target):
             f"{target} is neither a .torrent file, a magnet:? URI or a bare infohash (40-hex v1, 64-hex v2)"
         )
     e["at"] = int(time.time())
+    if e.get("n"):
+        e["n"] = e["n"][: record.MAX_NAME]  # readers drop an entry with a longer name
     return {k: v for k, v in e.items() if v is not None}
 
 

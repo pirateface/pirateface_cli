@@ -47,6 +47,6 @@ def register(subparsers):
 def run(args):
     try:
         return publish.publish(args) if args.keep_cmd == "publish" else resolve.resolve(args)
-    except (ValueError, RuntimeError) as e:  # bad repo id, note or target; a .torrent libtorrent refuses
+    except (ValueError, RuntimeError) as e:  # bad repo id, note or target; a torrent error while fetching metadata
         print(f"error: {e}", file=sys.stderr)
         return 1

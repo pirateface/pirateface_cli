@@ -11,6 +11,7 @@ from pirateface.client.files import real_files
 _MAX_VALUE = 1000  # BEP 44's limit on the bencoded value
 _MAX_ENTRIES = 4
 MAX_NOTE = 80
+MAX_NAME = 255
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
@@ -31,7 +32,7 @@ def _entry(raw):
         and all(type(e.get(k, 0)) is int and e.get(k, 0) >= 0 for k in ("sz", "f", "at"))
         and (not e.get("ih") or _HEX40.fullmatch(e["ih"]))
         and (not e.get("ih2") or _HEX64.fullmatch(e["ih2"]))
-        and len(e.get("n", "")) <= 255
+        and len(e.get("n", "")) <= MAX_NAME
         and len(e.get("note", "")) <= MAX_NOTE
     )
     return e if ok else None

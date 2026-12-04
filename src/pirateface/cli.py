@@ -89,6 +89,7 @@ def _main():
             "  pf index [--sync|--add]      show the cached index, mirror it, or add it to qBittorrent\n"
             "  pf keep publish|resolve      a magnet pointer on the DHT, found by repo id\n"
             "  pf find-model FILE           what listed models hold this file (sha256)\n"
+            "  pf origin <path...>          where local model files came from (--index for offline)\n"
             "  pf dedupe                    find duplicate Hugging Face cache blobs (--apply to hardlink)"
         ),
     )
@@ -250,9 +251,10 @@ def _main():
     )
     f.add_argument("file", help="the local file to identify")
 
-    from pirateface import dedupe
+    from pirateface import dedupe, origin
 
     dedupe.register(sub)
+    origin.register(sub)
     from pirateface import keep
 
     keep.register(sub)
@@ -275,6 +277,9 @@ def _main():
         from pirateface import find_model
 
         return find_model.find(args.file)
+
+    if args.cmd == "origin":
+        return origin.run(args)
 
     if args.cmd == "work":
         from pirateface import work

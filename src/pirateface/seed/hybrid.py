@@ -22,7 +22,7 @@ BLOCK = 16384
 ZERO = bytes(32)
 MIN_EXP, MAX_EXP, TARGET_PIECES = 18, 26, 2000
 # 57k pieces x (20 B v1 + 32 B v2) is about 3 MB, the site's .torrent upload limit.
-MAX_PIECES_AT_64_MIB = 57_000
+MAX_PIECES = 57_000
 
 
 def bencode(x):
@@ -42,12 +42,13 @@ def _key(k):
 
 
 def piece_length(total_size):
-    """About 2000 pieces, 256 KiB to 64 MiB; 128 MiB beyond ~3.8 TB, which keeps the .torrent under 3 MB up to ~7.6 TB."""
+    """About 2000 pieces, 256 KiB to 64 MiB; 128 MiB beyond ~3.8 TB and 256 MiB beyond ~7.6 TB, which keeps
+    the .torrent under 3 MB up to ~15.3 TB. Above that the count still exceeds MAX_PIECES and the upload guard trips."""
     exp = MIN_EXP
     while exp < MAX_EXP and total_size / (1 << exp) > TARGET_PIECES:
         exp += 1
-    if total_size / (1 << MAX_EXP) > MAX_PIECES_AT_64_MIB:
-        return 1 << (MAX_EXP + 1)
+    while total_size / (1 << exp) > MAX_PIECES and exp < MAX_EXP + 2:
+        exp += 1
     return 1 << exp
 
 

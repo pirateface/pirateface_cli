@@ -19,16 +19,21 @@ _WITHHELD = "Pirate Face withholds this model."
 
 def witness(repo):
     """Pirate Face's answer for repo: {"entry": its newest witness entry or None, "files", "filesTruncated",
-    "withheld"}, or the reason it could not be read. A 400 for a bad id and an answer that is not about this repo
-    (a site without ?repo= answers with its whole feed) are no record."""
+    "withheld"}, or a short reason it could not be had: no answer, an error status (400 for a bad id), or a body
+    that is not an answer about this repo."""
     url = f"{API}/api/provenance?" + urllib.parse.urlencode({"repo": repo, "limit": 1})
     try:
         status, body = _get(url, _WITNESS_TIMEOUT)
-        answer = json.loads(body) if status < 400 else {}
-    except (Unreachable, ValueError):  # no answer; a body that is not JSON (JSONDecodeError, UnicodeDecodeError)
-        return f"could not reach {API}"
+    except Unreachable:
+        return f"no answer from {API}"
+    if status >= 400:
+        return f"HTTP {status}"
+    try:
+        answer = json.loads(body)
+    except ValueError:  # JSONDecodeError, UnicodeDecodeError
+        return "the answer is not JSON"
     if not isinstance(answer, dict) or str(answer.get("repo", "")).lower() != repo:
-        answer = {}
+        return "the answer is not about this repo"
     entries = answer.get("entries") if isinstance(answer.get("entries"), list) else []
     files = answer.get("files") if isinstance(answer.get("files"), list) else []
     return {
@@ -42,9 +47,12 @@ def witness(repo):
 def _print_witness(repo, w, files):
     from pirateface import ui
 
-    e = w["entry"] if isinstance(w, dict) else None
+    if isinstance(w, str):
+        print(f"warning: could not get provenance from Pirate Face ({w}); continuing without it", file=sys.stderr)
+        return
+    e = w["entry"]
     if not e:
-        print(f"no witness record for {repo} at Pirate Face" + (f" ({w})" if isinstance(w, str) else ""))
+        print(f"warning: Pirate Face has no provenance record for {repo}", file=sys.stderr)
         return
     sizes = [f.get("size") for f in w["files"]]
     known = sum(n for n in sizes if isinstance(n, int))
@@ -66,14 +74,15 @@ def resolve(args):
 
     repo = key.normalize(args.repo)
     w = witness(repo)
-    withheld = isinstance(w, dict) and w["withheld"]
     shown = w if isinstance(w, dict) else None
-    if withheld:  # pending an owner decision: a model Pirate Face withholds gets no DHT lookup and no magnet
+    provenance = "unreachable" if shown is None else "ok" if shown["entry"] else "none"
+    if (
+        shown and shown["withheld"]
+    ):  # pending an owner decision: a model Pirate Face withholds gets no DHT lookup and no magnet
         if args.json:
-            print(json.dumps({"repo": repo, "witness": shown, "withheld": True}, indent=2))
+            print(json.dumps({"repo": repo, "provenance": provenance, "witness": shown, "withheld": True}, indent=2))
             return 1
-        if w["entry"]:
-            _print_witness(repo, w, args.files)
+        _print_witness(repo, w, args.files)
         print(_WITHHELD)
         return 1
     public_key = ed25519.keypair(key.repo_seed(repo))[1]
@@ -82,7 +91,7 @@ def resolve(args):
     for e in listed:
         e["magnet"] = record.magnet_of(e)
     if args.json:
-        out = {"repo": repo, "witness": shown, "withheld": False, "seq": found and found[0]}
+        out = {"repo": repo, "provenance": provenance, "witness": shown, "withheld": False, "seq": found and found[0]}
         print(json.dumps({**out, "warning": WARNING, "t": listed}, indent=2))
         return 0 if listed else 1
     _print_witness(repo, w, args.files)
@@ -92,7 +101,8 @@ def resolve(args):
         return 1
     from pirateface import ui
 
-    print()
+    if provenance == "ok":
+        print()
     print(f"{repo}: {WARNING}")
     for e in listed:
         print()

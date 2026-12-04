@@ -1,16 +1,36 @@
 import os
 import sys
 import threading
+from pathlib import Path
 
 from tqdm.auto import tqdm
 
-from pirateface.config import flag
+from pirateface.config import CACHE_DIR, flag
 
 QUIET = flag("PF_QUIET")
 
 _lock = threading.Lock()
 _announced = set()
 _download_counts = {"swarm": 0, "hf": 0}
+
+
+STAR_HINT_MESSAGE = "Found this useful? A star helps others find it: https://github.com/pirateface/pirateface_cli"
+
+
+def star_hint():
+    """The star hint, once per machine, after a successful download or seed. PF_NO_STAR_HINT=1 and PF_QUIET suppress
+    it; if the marker cannot be written nothing is printed, so the hint never repeats."""
+    if QUIET or flag("PF_NO_STAR_HINT"):
+        return
+    marker = Path(CACHE_DIR) / "star-hint.shown"
+    try:
+        if marker.exists():
+            return
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        return
+    print(STAR_HINT_MESSAGE, file=sys.stderr)
 
 
 def ansi(stream=sys.stdout):

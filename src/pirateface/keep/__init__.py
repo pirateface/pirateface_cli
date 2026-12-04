@@ -38,7 +38,7 @@ def register(subparsers):
         "resolve",
         help="print Pirate Face's witness record and the magnets the DHT holds for a repo id",
         description="Prints Pirate Face's newest witness record for the repo id, if it has one, then each entry "
-        f"of the repo id's pointer with its magnet and how to fetch it. The pointer is a {resolve.WARNING}.",
+        f"of the repo id's DHT pointer with its magnet and how to fetch it ({resolve.WARNING}).",
     )
     res.add_argument("repo", help="Hugging Face id, author/model")
     res.add_argument("--json", action="store_true", help="print JSON")

@@ -245,7 +245,7 @@ def resolve(args):
         ui.aligned(
             [
                 ("name", e.get("n")),
-                ("size", f"{e['sz'] / 1e9:.2f} GB" if "sz" in e else None),
+                ("size", ui._mb(e["sz"]) if "sz" in e else None),
                 ("files", e.get("f")),
                 ("published", time.strftime("%Y-%m-%d %H:%M", time.localtime(e["at"])) if "at" in e else None),
                 ("note", e.get("note")),

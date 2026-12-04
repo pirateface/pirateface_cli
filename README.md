@@ -24,6 +24,7 @@ pf work                    # build torrents for queued model requests, streamed 
 pf restore PATH            # upload .torrent files to fix a listing whose magnet stalls
 pf index [--sync]          # the cached magnet index: what it holds, and mirror the newest build
 pf find-model FILE         # which listed models hold this file (sha256)
+pf keep publish|resolve    # a model's magnet on the DHT, found by its repo id
 pf dedupe                  # duplicate Hugging Face cache blobs (--apply to hardlink, default dry run)
 ```
 
@@ -40,6 +41,17 @@ pf index          # the build this copy holds, how many models, whether the site
 pf index --sync   # mirror the build the site names, replacing copies the build has changed
 pf index --add    # add every magnet in the index to qBittorrent, your seeding tracker on new ones
 ```
+
+## Keeping a model findable
+
+`pf keep` stores a pointer from a repo id to a torrent on the BitTorrent DHT (BEP 44), under a key anyone can derive from the id. When a model leaves Hugging Face and is no longer listed, whoever still holds a copy can publish its magnet, and anyone who knows the repo id can find it. No server is involved.
+
+```sh
+pf keep publish FILE.torrent --repo org/model   # add it to the pointer, refresh every 30 min until Ctrl-C
+pf keep resolve org/model                       # the magnets the pointer holds
+```
+
+A pointer keeps up to 4 torrents, newest first; publishing keeps what others published. Anyone can write it, so it is a way to find a torrent, not proof of where it came from: your torrent client checks every piece against the infohash it names. Keep the files seeded (for example `pf seed <magnet> FOLDER`), or the pointer leads nowhere.
 
 ## Settings
 

@@ -5,6 +5,7 @@ The torrent is added to the shared libtorrent session (DHT is on by libtorrent's
 waited for, the unsafe-path refusal is the same as the site path's, then every file is downloaded.
 """
 
+import contextlib
 import re
 import time
 import urllib.error
@@ -88,13 +89,23 @@ def _wait_download(h, ti, real, total):
         bar.close()
 
 
-def download(magnet, local_dir):
+@contextlib.contextmanager
+def with_metadata(magnet, save_path):
+    """The magnet added with no piece wanted, once a peer has sent its file list; removed on exit."""
     atp = lt.parse_magnet_uri(magnet)
-    atp.save_path = str(local_dir) if local_dir else "."
+    atp.save_path = save_path
     atp.flags |= lt.torrent_flags.default_dont_download  # the refusal waits for metadata before any piece moves
     h = _get_session().add_torrent(atp)
     try:
         _wait_metadata(h)
+        yield h
+    finally:
+        _get_session().remove_torrent(h)
+
+
+def download(magnet, local_dir):
+    save_path = str(local_dir) if local_dir else "."
+    with with_metadata(magnet, save_path) as h:
         info = lt.bdecode(h.torrent_file().info_section())
         files_in(info)  # the decoded info dict: no re-encode, and the result is only used to refuse
         ti = h.torrent_file()
@@ -106,9 +117,7 @@ def download(magnet, local_dir):
         h.prioritize_pieces([4] * ti.num_pieces())
         _wait_download(h, ti, real, total)
         alerts.flush_to_disk(h)
-        print(Path(atp.save_path) / ti.name())
-    finally:
-        _get_session().remove_torrent(h)
+        print(Path(save_path) / ti.name())
 
 
 def seed(magnet, folder):

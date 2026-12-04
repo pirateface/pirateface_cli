@@ -5,6 +5,7 @@ alert it proves. Split from torrent.py so the alert stream stays apart from the 
 
 import sys
 import threading
+import time
 
 import libtorrent as lt
 
@@ -18,6 +19,12 @@ _resume = {}  # infohash -> bencoded resume data captured from the alert pump
 _resume_cv = threading.Condition()
 
 _NOISY = ("PIECE", "HAVE", "REQUEST", "picker", "ALLOWED_FAST", "dht", "portmap", "stats", "block")
+
+# BEP 44 mutable items (pf keep), keyed by (public key, salt). The pump keeps the highest seq a get has seen.
+_dht = threading.Condition()
+_dht_ready = False
+_dht_items = {}  # (public key, salt) -> (seq, item, authoritative)
+_dht_puts = {}  # (public key, salt) -> (seq, nodes stored)
 
 _pump_stop = threading.Event()
 _pump_thread = None
@@ -53,6 +60,8 @@ def _pump(session, debug):
                 with _resume_cv:
                     _resume[str(a.handle.info_hashes().v1)] = lt.bencode(a.resume_data)
                     _resume_cv.notify_all()
+            if isinstance(a, (lt.dht_bootstrap_alert, lt.dht_mutable_item_alert, lt.dht_put_alert)):
+                _dht_alert(a)
             if debug:
                 msg = a.message()
                 if not any(k in msg or k in type(a).__name__ for k in _NOISY):
@@ -77,3 +86,42 @@ def resume_data(h, timeout=10):
         if not _resume_cv.wait_for(lambda: key in _resume, timeout):
             return None
         return _resume.pop(key)
+
+
+def _dht_alert(a):
+    global _dht_ready
+    with _dht:
+        if isinstance(a, lt.dht_bootstrap_alert):
+            _dht_ready = True
+        elif isinstance(a, lt.dht_put_alert):
+            _dht_puts[(a.public_key, a.salt)] = (a.seq, a.num_success)
+        else:
+            key = (a.key, a.salt)
+            seq, item, authoritative = _dht_items.get(key, (-1, b"", False))
+            if a.item and a.seq > seq:
+                seq, item = a.seq, a.item
+            _dht_items[key] = (seq, item, authoritative or a.authoritative)
+        _dht.notify_all()
+
+
+def dht_get(session, public_key, salt, timeout):
+    """(seq, item) of the newest mutable item the DHT answered within timeout, or None."""
+    key, deadline = (public_key, salt), time.monotonic() + timeout
+    with _dht:
+        _dht.wait_for(lambda: _dht_ready, timeout)  # a get sent before bootstrap finds nothing
+        _dht_items.pop(key, None)
+        session.dht_get_mutable_item(public_key, salt)
+        _dht.wait_for(lambda: _dht_items.get(key, (0, b"", False))[2], max(0, deadline - time.monotonic()))
+        seq, item, _ = _dht_items.pop(key, (-1, b"", False))
+    return (seq, item) if item else None
+
+
+def dht_put(session, private_key, public_key, data, salt, timeout):
+    """(seq, nodes stored) once the put completes, or None. libtorrent signs it and picks the next seq."""
+    key, deadline = (public_key, salt), time.monotonic() + timeout
+    with _dht:
+        _dht.wait_for(lambda: _dht_ready, timeout)
+        _dht_puts.pop(key, None)
+        session.dht_put_mutable_item(private_key, public_key, data, salt)
+        _dht.wait_for(lambda: key in _dht_puts, max(0, deadline - time.monotonic()))
+        return _dht_puts.pop(key, None)

@@ -87,6 +87,7 @@ def _main():
             "  pf work --once               one queued model, from Hugging Face\n"
             "  pf restore PATH              put a .torrent back on a listing\n"
             "  pf index [--sync|--add]      show the cached index, mirror it, or add it to qBittorrent\n"
+            "  pf keep publish|resolve      a magnet pointer on the DHT, found by repo id\n"
             "  pf find-model FILE           what listed models hold this file (sha256)\n"
             "  pf dedupe                    find duplicate Hugging Face cache blobs (--apply to hardlink)"
         ),
@@ -251,6 +252,9 @@ def _main():
     from pirateface import dedupe
 
     dedupe.register(sub)
+    from pirateface import keep
+
+    keep.register(sub)
     args = p.parse_args()
 
     if args.cmd == "index":
@@ -288,6 +292,9 @@ def _main():
 
     if args.cmd == "dedupe":
         return dedupe.run(args)
+
+    if args.cmd == "keep":
+        return keep.run(args)
 
     from pirateface import magnet, ui
     from pirateface._regex import REPO_STRICT

@@ -96,6 +96,28 @@ class QBittorrent:
     def has(self, infohash):
         return self.find(infohash) is not None
 
+    def _start(self, torrent_hash):
+        try:
+            self.call("torrents/start", {"hashes": torrent_hash})
+        except urllib.error.HTTPError as error:
+            # torrents/start replaced torrents/resume in qBittorrent 5.0 (WebAPI 2.11); 404 means the older build.
+            if error.code != 404:
+                raise
+            self.call("torrents/resume", {"hashes": torrent_hash})
+
+    def revive(self, v1):
+        """Recheck and resume a torrent left in missingFiles or error, e.g. after its files were relinked
+        under the same save path. True when it was stuck and is now rechecking; False otherwise."""
+        torrent = self.find(v1)
+        if not torrent or torrent.get("state") not in ("missingFiles", "error"):
+            return False
+        torrent_hash = torrent["hash"]
+        # Start before the recheck: a recheck on a stopped torrent re-stops it afterwards, and this
+        # start would not clear that, leaving it stoppedUP.
+        self._start(torrent_hash)
+        self.call("torrents/recheck", {"hashes": torrent_hash})
+        return True
+
     def all_infohashes(self):
         """Every infohash the client holds, casefolded (v1 and v2, and each torrent's display hash).
 
@@ -182,12 +204,7 @@ class QBittorrent:
                 if "check" not in current.get("state", "").casefold():
                     complete = current.get("amount_left") == 0 and current.get("progress", 0) >= 1
                     if complete:
-                        try:
-                            self.call("torrents/start", {"hashes": torrent_hash})
-                        except urllib.error.HTTPError as error:
-                            if error.code != 404:
-                                raise
-                            self.call("torrents/resume", {"hashes": torrent_hash})
+                        self._start(torrent_hash)
                         return "seeding"
                     self.remove(torrent_hash)
                     return "incomplete"

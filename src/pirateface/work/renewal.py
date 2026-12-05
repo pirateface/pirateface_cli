@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from pirateface.work import site
 from pirateface.work.errors import LeaseLost, WorkError
 
-RENEW_SECONDS = 10  # the rescue board reads this; the site drops a lease after 10 minutes without one
+# the rescue board counts a lane as live for 2 minutes after a renewal; the site drops a lease after 10 minutes
+RENEW_SECONDS = 60
 RENEW_UNREACHABLE_SECONDS = 300  # half the lease lapse: beyond this a lost lease can't be renewed
 
 

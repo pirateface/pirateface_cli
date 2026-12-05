@@ -49,6 +49,52 @@ def _collect(paths):
     return files
 
 
+def _read_torrent(path):
+    """The scrubbed info dict to upload, or None when this file cannot be sent. The reason is printed here,
+    so the caller only counts the failure."""
+    try:
+        if user.torrent_oversize(path.stat().st_size):
+            print(f"too large (>3 MB): {path}")
+            return None
+        data = path.read_bytes()
+    except OSError as e:
+        print(f"could not read {path}: {e.strerror or e}")
+        return None
+    data = _scrub(data)
+    if data is None:
+        print(f"skipped (not a valid .torrent): {path.name}")
+    return data
+
+
+def _send_torrent(key, path, data):
+    """Upload one scrubbed .torrent and report the outcome; False when the file counted as a failure.
+
+    An unreachable site stops the batch because nothing more can be sent. A response the client cannot read,
+    or a body of the wrong shape, is a per-file failure so the rest of the batch still runs."""
+    try:
+        status, body = api.restore(key, data)
+    except (OSError, http.client.HTTPException) as e:
+        sys.exit(f"error: could not reach {API} ({getattr(e, 'reason', e)}); nothing more was sent")
+    except ValueError as e:
+        print(f"error (response unreadable): {path.name} - {e}")
+        return False
+    if not isinstance(body, dict):
+        print(f"error (unexpected response): {path.name}")
+        return False
+    if status == 200:
+        print(f"restored: {path.name} -> {body.get('repoId', '')} ({body.get('infohash', '')})")
+    elif status == 404:
+        print(f"not listed: {path.name}")
+    elif status == 409:
+        print(f"already has metadata: {path.name}")
+    elif status in (401, 403):
+        sys.exit(f"error: {body.get('error', 'authentication failed')}")
+    else:
+        print(f"error ({status}): {path.name} - {body.get('error', 'request failed')}")
+        return False
+    return True
+
+
 def run(args):
     user.YES = args.yes
     files = _collect(args.paths)
@@ -61,47 +107,11 @@ def run(args):
 
     failures = 0
     for path in files:
-        try:
-            if user.torrent_oversize(path.stat().st_size):
-                print(f"too large (>3 MB): {path}")
-                failures += 1
-                continue
-            data = path.read_bytes()
-        except OSError as e:
-            print(f"could not read {path}: {e.strerror or e}")
-            failures += 1
-            continue
-        data = _scrub(data)
+        data = _read_torrent(path)
         if data is None:
-            print(f"skipped (not a valid .torrent): {path.name}")
             failures += 1
             continue
-        try:
-            status, body = api.restore(key, data)
-        except (OSError, http.client.HTTPException) as e:
-            sys.exit(f"error: could not reach {API} ({getattr(e, 'reason', e)}); nothing more was sent")
-        except ValueError as e:
-            # The site answered with something the client cannot read (an empty or non-JSON body): a
-            # per-file failure, not a crash, so the rest of the batch still runs.
-            print(f"error (response unreadable): {path.name} - {e}")
-            failures += 1
-            continue
-        if not isinstance(body, dict):
-            # The site answered with a body of the wrong shape: treat it as unreadable rather than
-            # crashing on body.get() below.
-            print(f"error (unexpected response): {path.name}")
-            failures += 1
-            continue
-        if status == 200:
-            print(f"restored: {path.name} -> {body.get('repoId', '')} ({body.get('infohash', '')})")
-        elif status == 404:
-            print(f"not listed: {path.name}")
-        elif status == 409:
-            print(f"already has metadata: {path.name}")
-        elif status in (401, 403):
-            sys.exit(f"error: {body.get('error', 'authentication failed')}")
-        else:
-            print(f"error ({status}): {path.name} - {body.get('error', 'request failed')}")
+        if not _send_torrent(key, path, data):
             failures += 1
     if failures:
         sys.exit(f"error: {failures} of {len(files)} .torrent file(s) could not be restored")

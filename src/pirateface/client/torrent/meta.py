@@ -8,8 +8,8 @@ import libtorrent as lt
 from pirateface._atomic import write_bytes
 from pirateface.client import api
 from pirateface.client.files import Unsafe, files_in
-from pirateface.client.torrent_session import _get_session
-from pirateface.client.torrent_state import CACHE_DIR, _remember
+from pirateface.client.torrent.session import _get_session
+from pirateface.client.torrent.state import CACHE_DIR, _remember
 
 
 def _torrent_params(repo_id, magnet, resume, cache_list=True):

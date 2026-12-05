@@ -5,7 +5,7 @@ import time
 import libtorrent as lt
 
 from pirateface import ui
-from pirateface.client.torrent_state import _handles, _lock, _wanted
+from pirateface.client.torrent.state import _handles, _lock, _wanted
 
 
 def _show_status(repo_id, h, every=0.5, recent=3.0):

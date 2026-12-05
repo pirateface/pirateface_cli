@@ -60,7 +60,7 @@ def _publish_round(session, repo, keys, entry):
 
 
 def publish(args):
-    from pirateface.client.torrent_session import _get_session
+    from pirateface.client.torrent.session import _get_session
 
     repo = key.normalize(args.repo)
     if args.note and len(args.note) > record.MAX_NOTE:

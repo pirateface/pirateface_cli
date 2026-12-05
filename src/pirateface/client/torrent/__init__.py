@@ -10,11 +10,11 @@ from pathlib import Path
 from pirateface import config
 from pirateface.client import alerts
 from pirateface.client.files import NotInTorrent, Unavailable, Unsafe, _file_index, _relative, files_in, real_files
-from pirateface.client.torrent_handle import _handle, _revive_if_finished
-from pirateface.client.torrent_helpers import _pieces_for
-from pirateface.client.torrent_session import _cleanup
-from pirateface.client.torrent_state import _active, _idle_cv, _lock, _setup_lock, _wanted
-from pirateface.client.torrent_stats import _wait_for_download
+from pirateface.client.torrent.handle import _handle, _revive_if_finished
+from pirateface.client.torrent.helpers import _pieces_for
+from pirateface.client.torrent.session import _cleanup
+from pirateface.client.torrent.state import _active, _idle_cv, _lock, _setup_lock, _wanted
+from pirateface.client.torrent.stats import _wait_for_download
 
 __all__ = [
     "NotInTorrent",

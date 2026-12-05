@@ -13,7 +13,7 @@ import libtorrent as lt
 from pirateface import config
 from pirateface._http import user_agent as _user_agent
 from pirateface.client import alerts
-from pirateface.client.torrent_state import _handles, _lock
+from pirateface.client.torrent.state import _handles, _lock
 
 _session = None
 

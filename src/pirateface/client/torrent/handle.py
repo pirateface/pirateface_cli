@@ -10,11 +10,11 @@ import libtorrent as lt
 from pirateface import config, ui
 from pirateface.client import alerts, api, rescue
 from pirateface.client.files import Unavailable, Unsafe, real_files
-from pirateface.client.torrent_helpers import _wait_until
-from pirateface.client.torrent_meta import _cache_file_list, _check_listing, _torrent_params
-from pirateface.client.torrent_session import _forget, _get_session
-from pirateface.client.torrent_state import RepoState, _active, _handles, _idle_cv, _lock, _remember
-from pirateface.client.torrent_stats import _show_status
+from pirateface.client.torrent.helpers import _wait_until
+from pirateface.client.torrent.meta import _cache_file_list, _check_listing, _torrent_params
+from pirateface.client.torrent.session import _forget, _get_session
+from pirateface.client.torrent.state import RepoState, _active, _handles, _idle_cv, _lock, _remember
+from pirateface.client.torrent.stats import _show_status
 
 
 def _lookup_magnet(repo_id):

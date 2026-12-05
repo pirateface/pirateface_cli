@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from pirateface._hash import sha256_file
-from pirateface.dedupe_candidates import _hash_candidates
+from pirateface.dedupe.candidates import _hash_candidates
 
 
 def _hash_entries(entries, errors):

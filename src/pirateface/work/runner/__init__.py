@@ -11,7 +11,7 @@ from pirateface.config import API
 from pirateface.seed import user
 from pirateface.work import checkpoint, state
 from pirateface.work.errors import LeaseHeld, Oversize, WorkError, WorkUnreachable
-from pirateface.work.runner_jobs import _resume_once, _work_once
+from pirateface.work.runner.jobs import _resume_once, _work_once
 
 WORK_BACKOFF_MIN = 30  # the first pause after a failed lease poll or a failed job; doubles to the cap
 WORK_BACKOFF_MAX = 300  # cap for a failed poll or job; a lease the account still holds waits longer (LeaseHeld)

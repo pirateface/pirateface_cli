@@ -9,7 +9,7 @@ from pirateface.seed import hybrid, proofs, user
 from pirateface.work import build, checkpoint, site, state
 from pirateface.work.errors import LeaseHeld, LeaseLost, Oversize, WorkError, WorkUnreachable
 from pirateface.work.renewal import Lease
-from pirateface.work.runner_helpers import _job_size, _said
+from pirateface.work.runner.helpers import _job_size, _said
 
 
 def _release(key, job):

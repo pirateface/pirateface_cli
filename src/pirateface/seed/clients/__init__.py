@@ -51,6 +51,9 @@ def add(data, save_dir, v1, prefer=None):
     for client in sorted(running(), key=lambda c: not (prefer and isinstance(c, prefer))):
         try:
             if client.has(v1):
+                revive = getattr(client, "revive", None)
+                if revive and revive(v1):
+                    return f"Was stuck in {client.name}; rechecking it, then it seeds."
                 return f"Already in {client.name}."
             client.add(data, save_dir)
             return f"Added to {client.name} with the files in {save_dir}. It checks them, then seeds."

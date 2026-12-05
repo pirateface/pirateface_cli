@@ -5,8 +5,8 @@ import contextlib
 import json
 import threading
 
-from pirateface._http import NO_REDIRECTS
-from pirateface._http import open_request as _http_open_request
+from pirateface._internal.http import NO_REDIRECTS
+from pirateface._internal.http import open_request as _http_open_request
 from pirateface.config import API, flag
 
 _rescues = []

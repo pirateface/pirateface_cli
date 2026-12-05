@@ -8,7 +8,7 @@ from pathlib import Path
 
 import libtorrent as lt
 
-from pirateface._files import size_matches, skip_line
+from pirateface._internal.files import size_matches, skip_line
 from pirateface.client.torrent import real_files
 from pirateface.config import MIN_FILE_BYTES
 

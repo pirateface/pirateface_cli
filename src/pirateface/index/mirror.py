@@ -11,9 +11,9 @@ import threading
 import time
 from pathlib import Path
 
-from pirateface._atomic import copy_file, write_bytes
-from pirateface._files import size_matches
-from pirateface._hash import sha256_file
+from pirateface._internal.atomic import copy_file, write_bytes
+from pirateface._internal.files import size_matches
+from pirateface._internal.hash import sha256_file
 from pirateface.client import api, torrent
 from pirateface.index import FILE, INDEX_REPO
 from pirateface.index.shards import (

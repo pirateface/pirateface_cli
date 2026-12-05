@@ -6,7 +6,7 @@ import os
 import re
 import sys
 
-from pirateface._http import NO_REDIRECTS, request_json
+from pirateface._internal.http import NO_REDIRECTS, request_json
 from pirateface.config import API
 
 MAX_HASHES_PER_CALL = 200  # the site's documented cap

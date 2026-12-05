@@ -5,7 +5,7 @@ import http.client
 import json
 import re
 
-from pirateface._http import retryable_status
+from pirateface._internal.http import retryable_status
 from pirateface.client import api
 from pirateface.config import API
 

@@ -3,10 +3,10 @@
 import re
 from pathlib import Path
 
-from pirateface._atomic import write_bytes
-from pirateface._folders import repo_folder
-from pirateface._regex import COMMIT_ANY as COMMIT
-from pirateface._regex import REPO_STRICT as REPO
+from pirateface._internal.atomic import write_bytes
+from pirateface._internal.folders import repo_folder
+from pirateface._internal.regex import COMMIT_ANY as COMMIT
+from pirateface._internal.regex import REPO_STRICT as REPO
 from pirateface.client import api
 from pirateface.config import SEEDS
 from pirateface.seed import hub, package, proofs, user

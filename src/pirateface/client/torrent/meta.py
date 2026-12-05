@@ -5,7 +5,7 @@ Split from torrent.py.
 
 import libtorrent as lt
 
-from pirateface._atomic import write_bytes
+from pirateface._internal.atomic import write_bytes
 from pirateface.client import api
 from pirateface.client.files import Unsafe, files_in
 from pirateface.client.torrent.session import _get_session

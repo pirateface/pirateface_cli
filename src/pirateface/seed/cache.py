@@ -5,8 +5,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from pirateface._folders import folder_repo
-from pirateface._regex import EXTRA, SHARD, WEIGHT
+from pirateface._internal.folders import folder_repo
+from pirateface._internal.regex import EXTRA, SHARD, WEIGHT
 from pirateface.client import api
 from pirateface.config import API
 from pirateface.seed import command, hub, submit, user

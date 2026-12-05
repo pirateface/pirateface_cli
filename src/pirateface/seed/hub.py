@@ -4,9 +4,9 @@ import http.client
 import os
 import urllib.parse
 
-from pirateface._http import SAME_HOST_AUTH
-from pirateface._http import request_json as _http_request_json
-from pirateface._http import user_agent as _user_agent
+from pirateface._internal.http import SAME_HOST_AUTH
+from pirateface._internal.http import request_json as _http_request_json
+from pirateface._internal.http import user_agent as _user_agent
 
 
 def headers():

@@ -5,7 +5,7 @@ import contextlib
 import hashlib
 import json
 
-from pirateface._atomic import write_bytes
+from pirateface._internal.atomic import write_bytes
 from pirateface.seed import user
 from pirateface.seed.hybrid import BLOCK, ceil_blocks, torrent_order
 

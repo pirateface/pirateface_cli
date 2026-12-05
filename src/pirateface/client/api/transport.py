@@ -7,11 +7,11 @@ import time
 import urllib.error
 import urllib.parse
 
-from pirateface._http import NO_REDIRECTS
-from pirateface._http import open_request as _http_open_request
-from pirateface._http import request_json as _http_request_json
-from pirateface._http import retryable_status as _retryable_status
-from pirateface._http import version as _version
+from pirateface._internal.http import NO_REDIRECTS
+from pirateface._internal.http import open_request as _http_open_request
+from pirateface._internal.http import request_json as _http_request_json
+from pirateface._internal.http import retryable_status as _retryable_status
+from pirateface._internal.http import version as _version
 from pirateface.client.api.models import Unreachable
 from pirateface.config import API
 

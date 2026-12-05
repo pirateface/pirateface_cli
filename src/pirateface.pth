@@ -1,1 +1,1 @@
-import pirateface._boot
+import pirateface._internal.boot

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import libtorrent as lt
 
-from pirateface._folders import repo_folder
+from pirateface._internal.folders import repo_folder
 from pirateface.config import SEEDS
 from pirateface.listing import listing_problems, unsafe_path
 

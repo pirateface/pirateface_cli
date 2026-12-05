@@ -3,7 +3,7 @@
 import hashlib
 import hmac
 
-from pirateface._regex import REPO_STRICT
+from pirateface._internal.regex import REPO_STRICT
 
 SALT = b"pf-keep/v1"
 _KEY_INFO = b"pirateface/keep/v1"

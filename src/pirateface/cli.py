@@ -5,7 +5,7 @@ import re
 import sys
 import time
 
-import pirateface._boot  # noqa: F401  # uv tools skip .pth files
+import pirateface._internal.boot  # noqa: F401  # uv tools skip .pth files
 
 _WORK_NAME = re.compile(r"[A-Za-z0-9._-]{1,24}")
 
@@ -303,7 +303,7 @@ def _main():
         return keep.run(args)
 
     from pirateface import magnet, ui
-    from pirateface._regex import REPO_STRICT
+    from pirateface._internal.regex import REPO_STRICT
     from pirateface.client.files import Unavailable
 
     if not (m := magnet.target_magnet(args.repo_id)):

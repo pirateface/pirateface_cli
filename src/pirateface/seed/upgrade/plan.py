@@ -3,7 +3,7 @@
 import http.client
 from pathlib import Path
 
-from pirateface._files import size_matches
+from pirateface._internal.files import size_matches
 from pirateface.client import api, torrent
 from pirateface.config import API
 from pirateface.seed import clients, package

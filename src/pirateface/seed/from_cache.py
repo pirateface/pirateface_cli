@@ -11,11 +11,11 @@ from pathlib import Path, PurePosixPath
 from tqdm.auto import tqdm
 
 from pirateface import ui
-from pirateface._atomic import write_bytes
-from pirateface._files import size_matches, warn_skip
-from pirateface._folders import folder_repo
-from pirateface._hash import sha256_file
-from pirateface._regex import REPO_LINE
+from pirateface._internal.atomic import write_bytes
+from pirateface._internal.files import size_matches, warn_skip
+from pirateface._internal.folders import folder_repo
+from pirateface._internal.hash import sha256_file
+from pirateface._internal.regex import REPO_LINE
 from pirateface.client import api, torrent
 from pirateface.config import API, SEEDS
 from pirateface.seed import clients, package, user

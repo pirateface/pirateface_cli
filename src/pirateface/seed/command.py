@@ -6,8 +6,8 @@ import sys
 from pathlib import Path
 
 from pirateface import magnet, ui
-from pirateface._atomic import write_bytes
-from pirateface._regex import COMMIT_ANY, REPO_STRICT, WEIGHT
+from pirateface._internal.atomic import write_bytes
+from pirateface._internal.regex import COMMIT_ANY, REPO_STRICT, WEIGHT
 from pirateface.client import api, torrent
 from pirateface.config import API, SEEDS
 from pirateface.index import seeding as index_seeding

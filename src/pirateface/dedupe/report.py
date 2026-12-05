@@ -1,6 +1,6 @@
 """pf dedupe: result reporting."""
 
-from pirateface.dedupe_compare import _unpinned_reclaim
+from pirateface.dedupe.compare import _unpinned_reclaim
 
 
 def _print_report(

@@ -14,10 +14,10 @@ valid as hardlinks.
 import sys
 from pathlib import Path
 
-from pirateface.dedupe_candidates import _cache_root, _collect_blobs, _summarize
-from pirateface.dedupe_compare import _apply_dedupe, _find_duplicates, _unpinned_reclaim
-from pirateface.dedupe_hash import _hash_entries
-from pirateface.dedupe_report import _print_report
+from pirateface.dedupe.candidates import _cache_root, _collect_blobs, _summarize
+from pirateface.dedupe.compare import _apply_dedupe, _find_duplicates, _unpinned_reclaim
+from pirateface.dedupe.hash import _hash_entries
+from pirateface.dedupe.report import _print_report
 
 
 def run(args):

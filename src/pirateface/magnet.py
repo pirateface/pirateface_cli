@@ -16,8 +16,8 @@ import libtorrent as lt
 from pirateface import config, ui
 from pirateface.client import alerts
 from pirateface.client.files import files_in, real_files
-from pirateface.client.torrent_helpers import _wait_until
-from pirateface.client.torrent_session import _get_session
+from pirateface.client.torrent.helpers import _wait_until
+from pirateface.client.torrent.session import _get_session
 
 MAGNET_RE = re.compile(r"magnet:\?", re.IGNORECASE)
 INFOHASH_V1_RE = re.compile(r"[0-9a-fA-F]{40}")

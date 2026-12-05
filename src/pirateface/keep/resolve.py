@@ -6,8 +6,8 @@ import time
 import urllib.parse
 
 from pirateface.client import alerts
-from pirateface.client.api_models import Unreachable
-from pirateface.client.api_transport import _get
+from pirateface.client.api.models import Unreachable
+from pirateface.client.api.transport import _get
 from pirateface.config import API
 from pirateface.keep import ed25519, key, record
 
@@ -70,7 +70,7 @@ def _print_witness(repo, w, files):
 
 
 def resolve(args):
-    from pirateface.client.torrent_session import _get_session
+    from pirateface.client.torrent.session import _get_session
 
     repo = key.normalize(args.repo)
     w = witness(repo)

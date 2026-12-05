@@ -1,6 +1,6 @@
 """Everything that talks to pirateface.co."""
 
-from pirateface.client.api_endpoints import (
+from pirateface.client.api.endpoints import (
     download,
     file_root,
     licenses,
@@ -20,8 +20,8 @@ from pirateface.client.api_endpoints import (
     trackers,
     upgrade,
 )
-from pirateface.client.api_models import SiteAnswer, Status, Unreachable, Unreadable
-from pirateface.client.api_transport import (
+from pirateface.client.api.models import SiteAnswer, Status, Unreachable, Unreadable
+from pirateface.client.api.transport import (
     API,
     MAX_TORRENT_BYTES,
     NO_REDIRECTS,

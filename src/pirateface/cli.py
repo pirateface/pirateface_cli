@@ -274,9 +274,9 @@ def _main():
         return _index(mirror, args.sync)
 
     if args.cmd == "find-model":
-        from pirateface import find_model
+        from pirateface.find import model
 
-        return find_model.find(args.file)
+        return model.find(args.file)
 
     if args.cmd == "origin":
         return origin.run(args)

@@ -10,23 +10,25 @@ from pirateface.work.renewal import Lease
 from pirateface.work.resumable_hash import ResumableSHA256
 
 
-def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *, saved=None, lease=None):
-    """Stream a job with piece checkpoints or file-boundary checkpoints."""
-    repo, revision = job["repoId"], job["revision"]
-    files = checkpoint.sorted_files(job["files"])
-    total = sum(f["size"] for f in files)
-    plen, have_proofs = hybrid.piece_length(total), blocks is not None
-    done, partial = saved if saved is not None else checkpoint.load_progress(job, plen, have_proofs, name)
+def _piece_checkpoints():
+    """Probe whether resumable hashing is available."""
     try:
         ResumableSHA256()
         piece_checkpoints = True
     except RuntimeError:
         piece_checkpoints = False
         print("    Using file-boundary checkpoints (resumable hashing unavailable).")
-    if partial and not piece_checkpoints:
-        print("    Discarding unfinished piece progress; the interrupted file will be read again.")
-        partial = None
-        checkpoint.save_files(job, plen, have_proofs, done, name)
+    return piece_checkpoints
+
+
+def _saved_progress(saved, job, name, plen, have_proofs):
+    """Load the resume state."""
+    done, partial = saved if saved is not None else checkpoint.load_progress(job, plen, have_proofs, name)
+    return done, partial
+
+
+def _keep_blocks(blocks, done, partial, name, plen):
+    """Keep kept files and partial block hashes for the proof pass."""
     if blocks is not None:
         if (
             not done
@@ -41,6 +43,10 @@ def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *,
         blocks.keep(kept)
         if partial:
             blocks.verify_partial(partial["path"], bytes.fromhex(partial["roots"]), plen)
+
+
+def _lease(key, job, total, name, lease):
+    """Acquire and start the job's lease."""
     if lease is None:
         lease = Lease(key, job["leaseId"], total, name)
     if lease.renew() == 0:
@@ -50,6 +56,34 @@ def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *,
         if lease.renew() == 0:
             raise WorkUnreachable(f"could not reach the site to renew the lease for {job['repoId']}")
     lease.start()
+    return lease
+
+
+def _verify(files, sums, revision):
+    """Check the built files against the expected sizes and LFS SHA-256s."""
+    for f in files:
+        digest, size = sums.get(f["path"], (None, None))
+        if size != f["size"]:
+            raise WorkError(f"{f['path']} is {size} bytes from Hugging Face, not {f['size']}.")
+        if f.get("sha256") and digest != f["sha256"]:
+            raise WorkError(f"{f['path']} does not match its LFS SHA-256 at {revision[:12]}.")
+    return [{"path": f["path"], "sha256": sums[f["path"]][0]} for f in files]
+
+
+def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *, saved=None, lease=None):
+    """Stream a job with piece checkpoints or file-boundary checkpoints."""
+    repo, revision = job["repoId"], job["revision"]
+    files = checkpoint.sorted_files(job["files"])
+    total = sum(f["size"] for f in files)
+    plen, have_proofs = hybrid.piece_length(total), blocks is not None
+    done, partial = _saved_progress(saved, job, name, plen, have_proofs)
+    piece_checkpoints = _piece_checkpoints()
+    if partial and not piece_checkpoints:
+        print("    Discarding unfinished piece progress; the interrupted file will be read again.")
+        partial = None
+        checkpoint.save_files(job, plen, have_proofs, done, name)
+    _keep_blocks(blocks, done, partial, name, plen)
+    lease = _lease(key, job, total, name, lease)
     progress = ui.work_progress(total)
     rate_limiter = source.RateLimiter(max_download_rate) if max_download_rate is not None else None
     sums = {f["path"]: (f["sha256"], f["size"]) for f in done}
@@ -130,11 +164,5 @@ def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *,
         # heartbeat stays alive through the proof upload.
         progress.close()
     lease.renew()  # the last renewal before the result is submitted
-    for f in files:
-        digest, size = sums.get(f["path"], (None, None))
-        if size != f["size"]:
-            raise WorkError(f"{f['path']} is {size} bytes from Hugging Face, not {f['size']}.")
-        if f.get("sha256") and digest != f["sha256"]:
-            raise WorkError(f"{f['path']} does not match its LFS SHA-256 at {revision[:12]}.")
-    manifest = [{"path": f["path"], "sha256": sums[f["path"]][0]} for f in files]
+    manifest = _verify(files, sums, revision)
     return data, manifest, v1

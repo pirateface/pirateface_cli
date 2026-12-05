@@ -9,8 +9,8 @@ import time
 import urllib.error
 import urllib.parse
 
-from pirateface._http import NO_REDIRECTS
-from pirateface._http import request_json as _http_request_json
+from pirateface._internal.http import NO_REDIRECTS
+from pirateface._internal.http import request_json as _http_request_json
 from pirateface.client.api import transport as api_transport
 from pirateface.client.api.models import SiteAnswer, Status, Unreachable, Unreadable
 from pirateface.client.api.transport import (

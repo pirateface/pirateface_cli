@@ -1,7 +1,7 @@
 import hashlib
 import urllib.parse
 
-from pirateface._regex import COMMIT_ANY as COMMIT
+from pirateface._internal.regex import COMMIT_ANY as COMMIT
 from pirateface.client import api
 from pirateface.config import API
 from pirateface.seed import hub

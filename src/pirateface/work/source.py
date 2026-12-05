@@ -8,8 +8,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from pirateface._http import SAME_HOST_AUTH
-from pirateface._http import open_request as _http_open_request
+from pirateface._internal.http import SAME_HOST_AUTH
+from pirateface._internal.http import open_request as _http_open_request
 from pirateface.seed import hub
 from pirateface.work.errors import WorkError, WorkUnreachable
 

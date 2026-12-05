@@ -7,7 +7,7 @@ Each file is hashed; tiny failures are reported and collected as errors, never r
 import sys
 from pathlib import Path
 
-from pirateface._hash import sha256_file
+from pirateface._internal.hash import sha256_file
 from pirateface.config import MIN_FILE_BYTES
 
 

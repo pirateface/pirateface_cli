@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pirateface import config
-from pirateface._regex import COMMIT_ANY as _HASH
-from pirateface._regex import REPO_STRICT as _REPO
+from pirateface._internal.regex import COMMIT_ANY as _HASH
+from pirateface._internal.regex import REPO_STRICT as _REPO
 from pirateface.client import api
 
 # The web seed in an index magnet is a URL libtorrent may fetch pieces from, so only the site's own (or

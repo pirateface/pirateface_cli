@@ -4,7 +4,7 @@ import os
 from collections import defaultdict
 from pathlib import Path
 
-from pirateface._regex import DIGEST
+from pirateface._internal.regex import DIGEST
 
 DEFAULT_CACHE = Path.home() / ".cache" / "huggingface" / "hub"
 

@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from pirateface import config, ui
-from pirateface._regex import DIGEST
+from pirateface._internal.regex import DIGEST
 from pirateface.client import api, torrent
 from pirateface.huggingface import transport
 from pirateface.index import mirror

@@ -6,7 +6,7 @@ import os
 import urllib.error
 import urllib.request
 
-from pirateface._http import request as _http_request
+from pirateface._internal.http import request as _http_request
 from pirateface.seed.clients.common import KEYED, LoginRefused, tracker_update_loop
 
 

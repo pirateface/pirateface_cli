@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from pirateface._hash import sha256_file
+from pirateface._internal.hash import sha256_file
 from pirateface.dedupe.candidates import _hash_candidates
 
 

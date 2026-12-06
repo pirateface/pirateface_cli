@@ -17,6 +17,7 @@ Anything that downloads through HF (transformers, diffusers, `hf download`) now 
 ```sh
 pf download org/model      # download into the Hugging Face cache (--local-dir DIR for a folder)
 pf download magnet|infohash  # raw magnet/infohash: DHT only, no Pirate Face tracker or fallback
+pf download org/model --file config.json  # one file only, repeatable (--max-download-rate 20 caps the swarm)
 pf seed org/model [FOLDER] # seed a model, submitting it first if Pirate Face doesn't list it
 pf seed magnet|infohash FOLDER # raw magnet/infohash: DHT only, FOLDER required, no submit
 pf submit --repo org/model FOLDER  # package and submit a folder (--dry-run to preview)

@@ -43,6 +43,8 @@ def _get_session():
             settings["upload_rate_limit"] = config.SWARM_UPLOAD_RATE
         if config.SWARM_DOWNLOAD_RATE:
             settings["download_rate_limit"] = config.SWARM_DOWNLOAD_RATE
+        if config.SWARM_NO_DHT:
+            settings["enable_dht"] = False
         _session = lt.session(settings)
         alerts.start_pump(_session, debug)
     return _session

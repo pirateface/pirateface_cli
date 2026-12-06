@@ -16,9 +16,10 @@ def _work_name(value):
     return value
 
 
-def _swarm_rate_limits(config, args):
-    """Apply the download's swarm limits, already bytes per second, before the libtorrent session exists."""
+def _swarm_settings(config, args):
+    """Apply the download's swarm settings before the libtorrent session exists."""
     config.SWARM_NO_UPLOAD = args.no_upload
+    config.SWARM_NO_DHT = args.no_dht
     if args.upload_rate is not None:
         config.SWARM_UPLOAD_RATE = args.upload_rate
     if args.download_rate is not None:
@@ -161,6 +162,11 @@ def _main():
         "--no-upload",
         action="store_true",
         help="share nothing while downloading: libtorrent has no true zero, so uploads are capped at a byte a second",
+    )
+    d.add_argument(
+        "--no-dht",
+        action="store_true",
+        help="no DHT: peers come from the torrent's trackers and web seeds only",
     )
     d.add_argument(
         "--max-download-rate",
@@ -368,7 +374,7 @@ def _main():
     from pirateface._internal.regex import REPO_STRICT
     from pirateface.client.files import Unavailable
 
-    _swarm_rate_limits(config, args)  # before either branch: the session is created on first use, either way
+    _swarm_settings(config, args)  # before either branch: the session is created on first use, either way
     if args.no_upload and args.upload_rate is not None:
         sys.exit("error: --no-upload can't be combined with --max-upload-rate")
     if not (m := magnet.target_magnet(args.repo_id)):

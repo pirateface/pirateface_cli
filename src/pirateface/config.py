@@ -21,3 +21,5 @@ SWARM_UPLOAD_RATE = 0
 SWARM_DOWNLOAD_RATE = 0
 # Share nothing meaningful while downloading (libtorrent has no true zero: the session uploads at a byte a second).
 SWARM_NO_UPLOAD = False
+# No DHT: peers come from the torrent's trackers and web seeds only.
+SWARM_NO_DHT = False

@@ -36,6 +36,8 @@ class Candidate:
     files: dict[str, Path]
     seeders: int
     leechers: int
+    matched: int
+    total: int
 
 
 def _cached_file(path):
@@ -47,17 +49,15 @@ def _cached_file(path):
     return None
 
 
-def _blobs_by_digest(blob_dir, prefix="", exclude_symlinks=False):
-    """Digest-keyed resolved paths for regular blob files named by their sha256 (or sha256-<digest> with prefix).
+def _blobs_by_digest(blob_dir):
+    """Digest-keyed resolved paths for regular blob files named by their sha256.
 
     The blob name is the key, not its target: a huggingface_hub 1.32 link into a shared Xet-hash store is
     still keyed by its own name."""
     blobs = {}
     for blob in blob_dir.iterdir():
-        digest = blob.name.removeprefix(prefix)
+        digest = blob.name
         if not SHA256.fullmatch(digest) or not blob.is_file():
-            continue
-        if exclude_symlinks and blob.is_symlink():
             continue
         blobs[digest.lower()] = blob.resolve()
     return blobs
@@ -100,13 +100,14 @@ def _ollama_cache():
     root = _ollama_root()
     blobs = {}
     referenced = set()
+    unreadable = 0
     blob_dir = root / "blobs"
     manifests = root / "manifests"
     if manifests.is_dir():
         for manifest in manifests.rglob("*"):
-            if not manifest.is_file() or manifest.is_symlink():
-                continue
             try:
+                if not manifest.is_file() or manifest.is_symlink():
+                    continue
                 value = json.loads(manifest.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, json.JSONDecodeError):
                 continue
@@ -120,16 +121,29 @@ def _ollama_cache():
                         digest = digest.removeprefix("sha256:").lower()
                         if SHA256.fullmatch(digest):
                             referenced.add(digest)
+    if not referenced:
+        # A blob whose filename is a digest but no manifest references it is not something the user is serving.
+        print("No Ollama manifests found; skipping.", file=sys.stderr)
+        return root, blobs
     if blob_dir.is_dir():
-        for blob in blob_dir.iterdir():
+        try:
+            blob_paths = list(blob_dir.iterdir())
+        except OSError:
+            blob_paths = []
+        for blob in blob_paths:
             digest = blob.name.removeprefix("sha256-").lower()
             if not SHA256.fullmatch(digest) or not blob.is_file() or blob.is_symlink():
                 continue
-            if referenced:
-                if digest not in referenced:
-                    continue
+            if digest not in referenced:
+                continue
+            try:
                 digest = _sha256(blob.resolve())  # hash the manifest-referenced blob's contents
+            except OSError:
+                unreadable += 1
+                continue
             blobs.setdefault(digest, blob.resolve())
+    if unreadable:
+        print(f"Skipped {unreadable} unreadable Ollama blob(s).", file=sys.stderr)
     return root, blobs
 
 
@@ -227,6 +241,7 @@ def _candidate(repo, quant, entry, data, blobs, snapshots):
         if not source:
             return None
         files[path] = source
+    matched, total = _weight_coverage(entry, blobs)
     return Candidate(
         repo=entry.get("repoId") or repo,
         quant=quant,
@@ -237,6 +252,8 @@ def _candidate(repo, quant, entry, data, blobs, snapshots):
         files=files,
         seeders=int(entry.get("seeders") or 0),
         leechers=int(entry.get("leechers") or 0),
+        matched=matched,
+        total=total,
     )
 
 
@@ -271,18 +288,19 @@ def _listings(repos, blobs, snapshots):
                 data = api.torrent_file(repo, quant)
                 if not data:
                     continue
-                matched, total = _weight_coverage(answer.entry, blobs)
                 try:
                     candidate = _candidate(repo, quant, answer.entry, data, blobs, snapshots)
                 except torrent.Unsafe:
                     continue
                 if candidate:
                     found.setdefault(candidate.v1, candidate)
-                elif matched and total:
-                    suffix = f" (quant {quant})" if quant else ""
-                    name = answer.entry.get("repoId") or repo
-                    detail = "matched; the rest of the listing is not cached locally, skipped"
-                    partial.append(f"    {name}{suffix}: {matched}/{total} weight file(s) {detail}")
+                else:
+                    matched, total = _weight_coverage(answer.entry, blobs)
+                    if matched and total:
+                        suffix = f" (quant {quant})" if quant else ""
+                        name = answer.entry.get("repoId") or repo
+                        detail = "matched; the rest of the listing is not cached locally, skipped"
+                        partial.append(f"    {name}{suffix}: {matched}/{total} weight file(s) {detail}")
     except api.Unreachable as error:
         raise SeedError(f"could not reach {API}") from error
     return sorted(found.values(), key=lambda item: (item.repo.casefold(), item.quant or "")), partial
@@ -325,9 +343,10 @@ def seed_from_cache(per_file=True, comfyui=None):
     if comfyui_blobs:
         print(f"==> Hashed {len(comfyui_blobs)} ComfyUI weight file(s) under {comfyui}")
     if not blobs:
-        raise SeedError(
-            f"no content-addressed model files found in Hugging Face cache ({hf_root}) or Ollama store ({ollama_root})"
-        )
+        sources = f"Hugging Face cache ({hf_root}) or Ollama store ({ollama_root})"
+        if comfyui:
+            sources += f" or ComfyUI folder ({comfyui})"
+        raise SeedError(f"no content-addressed model files found in {sources}")
     print(f"==> Looking up {len(blobs)} file hash(es) on {API} (only hashes are sent, never file contents)")
     repos = _repos_by_hash(blobs)
     if not repos:
@@ -342,7 +361,10 @@ def seed_from_cache(per_file=True, comfyui=None):
     print("==> Candidate listed torrents; qBittorrent will verify each before seeding")
     for candidate in candidates:
         quant = f" (quant {candidate.quant})" if candidate.quant else ""
-        print(f"    {candidate.repo}{quant}: {candidate.seeders} seeds, {candidate.leechers} leechers")
+        print(
+            f"    {candidate.repo}{quant}: {candidate.matched}/{candidate.total} weight file(s), "
+            f"{candidate.seeders} seeds, {candidate.leechers} leechers"
+        )
     try:
         qbt = clients.QBittorrent()
     except clients.LoginRefused as error:

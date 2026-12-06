@@ -131,6 +131,17 @@ def update_trackers():
 def run(args):
     user.YES = args.yes
     try:
+        if args.cmd != "submit" and args.comfyui:
+            if (
+                args.repo_id
+                or args.update_trackers
+                or args.update_per_file
+                or args.upgrade
+                or args.mine
+                or args.hf_cache
+            ):
+                raise SeedError("--comfyui can't be combined with other seed modes")
+            args.from_cache = True  # --comfyui implies --from-cache
         if args.cmd == "submit":
             submit.submit(args)
         elif args.repo_id and (m := magnet.target_magnet(args.repo_id)):

@@ -127,12 +127,12 @@ def file_root(root):
 
 def rows_by_sha256(digests):
     """The listed rows whose sha256 is one of these digests (POST /api/files/by-sha256, at most 100 per call),
-    as a {digest: [rows]} map.
+    as a {digest: [rows]} map keyed by the lowercased digests.
 
     An empty map is an answer: no listed model holds these files. Raises Unreachable when the site cannot be
     reached, Unreadable when the site's answer is refused or cannot be read."""
     rows = {}
-    digests = sorted(set(digests))
+    digests = sorted({digest.lower() for digest in digests})
     for start in range(0, len(digests), 100):
         chunk = digests[start : start + 100]
         payload = json.dumps({"hashes": chunk}).encode()

@@ -25,16 +25,6 @@ from pirateface.client.api.transport import (
 from pirateface.config import API
 
 
-def search_models(query):
-    """Pirate Face's terminal model search (/s/<query>), as text lines, or None on failure."""
-    path = urllib.parse.quote(query, safe="").replace("%20", "+")
-    try:
-        with request(f"{API}/s/{path}", 30) as r:
-            return r.read().decode("utf-8", "replace")
-    except Exception:
-        return None
-
-
 @_site_answer
 def lookup(repo_id, quant=None):
     """Pirate Face's answer about the repo, as a typed SiteAnswer: Status.FOUND carries the entry,
@@ -135,37 +125,44 @@ def file_root(root):
         return None
 
 
-def rows_by_sha256(digest):
-    """The listed rows whose sha256 is digest (POST /api/files/by-sha256), as a list of dicts.
+def rows_by_sha256(digests):
+    """The listed rows whose sha256 is one of these digests (POST /api/files/by-sha256, at most 100 per call),
+    as a {digest: [rows]} map keyed by the lowercased digests.
 
-    An empty list is an answer: no listed model holds the file. Raises Unreachable when the site cannot be
+    An empty map is an answer: no listed model holds these files. Raises Unreachable when the site cannot be
     reached, Unreadable when the site's answer is refused or cannot be read."""
-    payload = json.dumps({"hashes": [digest]}).encode()
-    try:
-        status, body = _http_request_json(
-            f"{API}/api/files/by-sha256",
-            30,
-            headers={"Content-Type": "application/json"},
-            policy=NO_REDIRECTS,
-            method="POST",
-            data=payload,
-        )
-    except urllib.error.HTTPError as e:
-        raise Unreadable(f"the site refused the lookup (HTTP {e.code})") from e
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise Unreachable(f"could not reach {API} ({e})") from e
-    except json.JSONDecodeError as e:
-        raise Unreadable(f"the site's answer could not be read ({e})") from e
-    if status != 200:
-        raise Unreadable(f"the site answered HTTP {status}")
-    if not isinstance(body, dict):
-        raise Unreadable("the site's answer was not a {hash: [rows]} map")
-    rows = body.get(digest)
-    if not isinstance(rows, list):
-        raise Unreadable(f"the site's answer was missing or malformed for {digest}")
-    for row in rows:
-        if not isinstance(row, dict) or not row.get("repoId") or not row.get("path"):
-            raise Unreadable(f"the site's answer was malformed for {digest}")
+    rows = {}
+    digests = sorted({digest.lower() for digest in digests})
+    for start in range(0, len(digests), 100):
+        chunk = digests[start : start + 100]
+        payload = json.dumps({"hashes": chunk}).encode()
+        try:
+            status, body = _http_request_json(
+                f"{API}/api/files/by-sha256",
+                30,
+                headers={"Content-Type": "application/json"},
+                policy=NO_REDIRECTS,
+                method="POST",
+                data=payload,
+            )
+        except urllib.error.HTTPError as e:
+            raise Unreadable(f"the site refused the lookup (HTTP {e.code})") from e
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise Unreachable(f"could not reach {API} ({e})") from e
+        except json.JSONDecodeError as e:
+            raise Unreadable(f"the site's answer could not be read ({e})") from e
+        if status != 200:
+            raise Unreadable(f"the site answered HTTP {status}")
+        if not isinstance(body, dict):
+            raise Unreadable("the site's answer was not a {hash: [rows]} map")
+        for digest in chunk:
+            listed = body.get(digest)
+            if not isinstance(listed, list):
+                raise Unreadable(f"the site's answer was missing or malformed for {digest}")
+            for row in listed:
+                if not isinstance(row, dict) or not row.get("repoId") or not row.get("path"):
+                    raise Unreadable(f"the site's answer was malformed for {digest}")
+            rows[digest] = listed
     return rows
 
 

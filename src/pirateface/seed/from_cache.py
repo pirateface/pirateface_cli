@@ -15,7 +15,7 @@ from pirateface._internal.atomic import write_bytes
 from pirateface._internal.files import size_matches, warn_skip
 from pirateface._internal.folders import folder_repo
 from pirateface._internal.hash import sha256_file
-from pirateface._internal.regex import REPO_LINE
+from pirateface._internal.regex import WEIGHT
 from pirateface.client import api, torrent
 from pirateface.config import API, SEEDS
 from pirateface.seed import clients, package, user
@@ -36,6 +36,8 @@ class Candidate:
     files: dict[str, Path]
     seeders: int
     leechers: int
+    matched: int
+    total: int
 
 
 def _cached_file(path):
@@ -47,17 +49,15 @@ def _cached_file(path):
     return None
 
 
-def _blobs_by_digest(blob_dir, prefix="", exclude_symlinks=False):
-    """Digest-keyed resolved paths for regular blob files named by their sha256 (or sha256-<digest> with prefix).
+def _blobs_by_digest(blob_dir):
+    """Digest-keyed resolved paths for regular blob files named by their sha256.
 
     The blob name is the key, not its target: a huggingface_hub 1.32 link into a shared Xet-hash store is
     still keyed by its own name."""
     blobs = {}
     for blob in blob_dir.iterdir():
-        digest = blob.name.removeprefix(prefix)
+        digest = blob.name
         if not SHA256.fullmatch(digest) or not blob.is_file():
-            continue
-        if exclude_symlinks and blob.is_symlink():
             continue
         blobs[digest.lower()] = blob.resolve()
     return blobs
@@ -99,52 +99,87 @@ def _ollama_root():
 def _ollama_cache():
     root = _ollama_root()
     blobs = {}
-    queries = set()
+    referenced = set()
+    unreadable = 0
     blob_dir = root / "blobs"
     manifests = root / "manifests"
-    if blob_dir.is_dir():
-        blobs = _blobs_by_digest(blob_dir, prefix="sha256-", exclude_symlinks=True)
     if manifests.is_dir():
         for manifest in manifests.rglob("*"):
-            if not manifest.is_file() or manifest.is_symlink():
-                continue
             try:
+                if not manifest.is_file() or manifest.is_symlink():
+                    continue
                 value = json.loads(manifest.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, json.JSONDecodeError):
                 continue
             if not isinstance(value, dict):
                 continue
-            parts = list(manifest.relative_to(manifests).parts)
-            if parts and ("." in parts[0] or ":" in parts[0]):
-                parts.pop(0)
-            if len(parts) >= 3 and parts[0] == "library":
-                parts.pop(0)
-            if len(parts) >= 2:
-                model, tag = "/".join(parts[:-1]), parts[-1]
-                queries.add(f"{model} {tag}")
-                if tag.casefold() == "latest":
-                    queries.add(model)
-    return root, blobs, queries
+            layers = value.get("layers")
+            if isinstance(layers, list):
+                for layer in layers:
+                    digest = layer.get("digest") if isinstance(layer, dict) else None
+                    if isinstance(digest, str):
+                        digest = digest.removeprefix("sha256:").lower()
+                        if SHA256.fullmatch(digest):
+                            referenced.add(digest)
+    if not referenced:
+        # A blob whose filename is a digest but no manifest references it is not something the user is serving.
+        print("No Ollama manifests found; skipping.", file=sys.stderr)
+        return root, blobs
+    if blob_dir.is_dir():
+        try:
+            blob_paths = list(blob_dir.iterdir())
+        except OSError:
+            blob_paths = []
+        for blob in blob_paths:
+            digest = blob.name.removeprefix("sha256-").lower()
+            if not SHA256.fullmatch(digest) or not blob.is_file() or blob.is_symlink():
+                continue
+            if digest not in referenced:
+                continue
+            try:
+                digest = _sha256(blob.resolve())  # hash the manifest-referenced blob's contents
+            except OSError:
+                unreadable += 1
+                continue
+            blobs.setdefault(digest, blob.resolve())
+    if unreadable:
+        print(f"Skipped {unreadable} unreadable Ollama blob(s).", file=sys.stderr)
+    return root, blobs
 
 
-def _repos_from_search(text):
-    repos = set()
-    for line in (text or "").splitlines():
-        match = REPO_LINE.match(line.strip())
-        if match:
-            repos.add(match.group(1))
-    return repos
+def _comfyui_blobs(root):
+    """Weight files under a ComfyUI models folder, keyed by content hash (symlinks skipped)."""
+    blobs = {}
+    if not root:
+        return blobs
+    root = Path(root).expanduser()
+    if not root.is_dir():
+        print(f"ComfyUI models folder not found: {root}", file=sys.stderr)
+        return blobs
+    for path in sorted(root.rglob("*")):
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            if not WEIGHT.search(path.name):
+                continue
+            blobs.setdefault(_sha256(path), path.resolve())
+        except OSError:
+            continue
+    return blobs
 
 
-def _search_ollama(queries):
-    repos = set()
-    for query in tqdm(sorted(queries, key=str.casefold), desc="Searching Ollama model names", unit="model"):
-        result = api.search_models(query)
-        if result is None:
-            print("Ollama name search failed; continuing with matches found so far.", file=sys.stderr)
-            break
-        repos.update(_repos_from_search(result))
-    return repos
+def _repos_by_hash(digests):
+    """Listed repo ids holding files with these content hashes (POST /api/files/by-sha256).
+
+    Only the hashes leave this machine, never file contents. Only weight-like files are indexed, so a hash
+    of some other file (a licence, a config) simply matches nothing."""
+    try:
+        rows = api.rows_by_sha256(sorted(digests))
+    except api.Unreachable as error:
+        raise SeedError(f"could not reach {API}") from error
+    except api.Unreadable as error:
+        raise SeedError(str(error)) from error
+    return {row["repoId"] for entries in rows.values() for row in entries}
 
 
 def _source_for(path, digest, size, blobs, snapshots):
@@ -206,6 +241,7 @@ def _candidate(repo, quant, entry, data, blobs, snapshots):
         if not source:
             return None
         files[path] = source
+    matched, total = _weight_coverage(entry, blobs)
     return Candidate(
         repo=entry.get("repoId") or repo,
         quant=quant,
@@ -216,18 +252,40 @@ def _candidate(repo, quant, entry, data, blobs, snapshots):
         files=files,
         seeders=int(entry.get("seeders") or 0),
         leechers=int(entry.get("leechers") or 0),
+        matched=matched,
+        total=total,
     )
+
+
+def _weight_coverage(entry, blobs):
+    """(matched, total) weight files of a listing whose content hash is one of the local cache files."""
+    matched = total = 0
+    for item in entry.get("files") or []:
+        if not isinstance(item, dict):
+            continue
+        path, sha = item.get("path"), item.get("sha256")
+        if not (isinstance(path, str) and isinstance(sha, str)) or not SHA256.fullmatch(sha):
+            continue
+        if not WEIGHT.search(PurePosixPath(path).name):
+            continue
+        total += 1
+        if blobs.get(sha.lower()):
+            matched += 1
+    return matched, total
 
 
 def _listings(repos, blobs, snapshots):
     found = {}
+    partial = []
     try:
         for repo in tqdm(sorted(repos, key=str.casefold), desc="Checking Pirate Face listings", unit="repo"):
             base = api.lookup(repo)
             for listed in (base.entry.get("quants") or [base.entry]) if base.found else []:
                 quant = listed.get("quant") if isinstance(listed, dict) else None
                 answer = api.lookup(repo, quant) if quant else base
-                data = api.torrent_file(repo, quant) if answer.found else None
+                if not answer.found:
+                    continue
+                data = api.torrent_file(repo, quant)
                 if not data:
                     continue
                 try:
@@ -236,9 +294,16 @@ def _listings(repos, blobs, snapshots):
                     continue
                 if candidate:
                     found.setdefault(candidate.v1, candidate)
+                else:
+                    matched, total = _weight_coverage(answer.entry, blobs)
+                    if matched and total:
+                        suffix = f" (quant {quant})" if quant else ""
+                        name = answer.entry.get("repoId") or repo
+                        detail = "matched; the rest of the listing is not cached locally, skipped"
+                        partial.append(f"    {name}{suffix}: {matched}/{total} weight file(s) {detail}")
     except api.Unreachable as error:
         raise SeedError(f"could not reach {API}") from error
-    return sorted(found.values(), key=lambda item: (item.repo.casefold(), item.quant or ""))
+    return sorted(found.values(), key=lambda item: (item.repo.casefold(), item.quant or "")), partial
 
 
 def _seed(candidate, qbt, trackers, per_file):
@@ -269,29 +334,37 @@ def _seed(candidate, qbt, trackers, per_file):
         seed_model(data, save_dir, candidate.v1, verified=True)
 
 
-def seed_from_cache(per_file=True):
+def seed_from_cache(per_file=True, comfyui=None):
     """Match cached hashes to existing Pirate Face torrents and seed verified matches in qBittorrent."""
     snapshots, hf_blobs, hf_root = _huggingface_cache()
-    ollama_root, ollama_blobs, ollama_queries = _ollama_cache()
-    blobs = hf_blobs | ollama_blobs
-    repos = set(snapshots)
-    repos.update(_search_ollama(ollama_queries))
-    if not blobs and not any(snapshots.values()):
-        raise SeedError(
-            f"no content-addressed model files found in Hugging Face cache ({hf_root}) or Ollama store ({ollama_root})"
-        )
+    ollama_root, ollama_blobs = _ollama_cache()
+    comfyui_blobs = _comfyui_blobs(comfyui)
+    blobs = hf_blobs | ollama_blobs | comfyui_blobs
+    if comfyui_blobs:
+        print(f"==> Hashed {len(comfyui_blobs)} ComfyUI weight file(s) under {comfyui}")
+    if not blobs:
+        sources = f"Hugging Face cache ({hf_root}) or Ollama store ({ollama_root})"
+        if comfyui:
+            sources += f" or ComfyUI folder ({comfyui})"
+        raise SeedError(f"no content-addressed model files found in {sources}")
+    print(f"==> Looking up {len(blobs)} file hash(es) on {API} (only hashes are sent, never file contents)")
+    repos = _repos_by_hash(blobs)
     if not repos:
-        print("No Pirate Face listings were found for the available cache names.")
+        print("No Pirate Face listings hold any of these cache files.")
         return
-    print(f"==> Found {len(blobs)} SHA-256 named cache file(s); searching their model listings")
-    candidates = _listings(repos, blobs, snapshots)
+    candidates, partial = _listings(repos, blobs, snapshots)
+    for line in partial:
+        print(line)
     if not candidates:
         print("No complete listed torrents matched the local cache files.")
         return
     print("==> Candidate listed torrents; qBittorrent will verify each before seeding")
     for candidate in candidates:
         quant = f" (quant {candidate.quant})" if candidate.quant else ""
-        print(f"    {candidate.repo}{quant}: {candidate.seeders} seeds, {candidate.leechers} leechers")
+        print(
+            f"    {candidate.repo}{quant}: {candidate.matched}/{candidate.total} weight file(s), "
+            f"{candidate.seeders} seeds, {candidate.leechers} leechers"
+        )
     try:
         qbt = clients.QBittorrent()
     except clients.LoginRefused as error:

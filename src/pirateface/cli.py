@@ -17,7 +17,8 @@ def _work_name(value):
 
 
 def _swarm_rate_limits(config, args):
-    """Apply the download's rate caps, already bytes per second, before the libtorrent session exists."""
+    """Apply the download's swarm limits, already bytes per second, before the libtorrent session exists."""
+    config.SWARM_NO_UPLOAD = args.no_upload
     if args.upload_rate is not None:
         config.SWARM_UPLOAD_RATE = args.upload_rate
     if args.download_rate is not None:
@@ -39,7 +40,7 @@ def _max_size(value):
     return _validate(value, int, lambda n: n >= 0, "use a whole number of GiB (0 = no limit)")
 
 
-def _mb_per_second(value):
+def _download_rate(value):
     return _validate(value, float, lambda n: n > 0 and math.isfinite(n), "use a positive number of MB/s")
 
 
@@ -47,11 +48,18 @@ def _swarm_rate(value):
     """Decimal MB/s as libtorrent's bytes per second, refusing what libtorrent would silently clamp to unlimited."""
     try:
         bytes_per_second = int(float(value) * 1_000_000)
-    except (TypeError, ValueError, OverflowError):
+    except (ValueError, OverflowError):
         bytes_per_second = 0
     if not 1 <= bytes_per_second <= 2**31 - 1:
         raise argparse.ArgumentTypeError("use a rate between 1 byte/s and 2147 MB/s")
     return bytes_per_second
+
+
+def _missing_from_repo(error):
+    """True only when the file's metadata request said it is not in the repo: an offline or swarm-only GET also
+    reports EntryNotFound, and its own message is the one the user needs."""
+    request = getattr(error.response, "request", None)
+    return request is not None and request.method == "HEAD"
 
 
 def _file_path(value):
@@ -148,6 +156,11 @@ def _main():
         type=_swarm_rate,
         metavar="MB/s",
         help="cap the swarm's upload at this many decimal MB/s (default: unlimited)",
+    )
+    d.add_argument(
+        "--no-upload",
+        action="store_true",
+        help="share nothing while downloading: libtorrent has no true zero, so uploads are capped at a byte a second",
     )
     d.add_argument(
         "--max-download-rate",
@@ -257,7 +270,7 @@ def _main():
     )
     w.add_argument(
         "--max-download-rate",
-        type=_mb_per_second,
+        type=_download_rate,
         metavar="MB/s",
         help="per-process Hugging Face download rate in decimal MB/s (default: unlimited)",
     )
@@ -355,6 +368,9 @@ def _main():
     from pirateface._internal.regex import REPO_STRICT
     from pirateface.client.files import Unavailable
 
+    _swarm_rate_limits(config, args)  # before either branch: the session is created on first use, either way
+    if args.no_upload and args.upload_rate is not None:
+        sys.exit("error: --no-upload can't be combined with --max-upload-rate")
     if not (m := magnet.target_magnet(args.repo_id)):
         if not REPO_STRICT.fullmatch(args.repo_id or ""):
             sys.exit(f"error: {magnet.NOT_A_TARGET.format(target=args.repo_id)}")
@@ -365,7 +381,6 @@ def _main():
             sys.exit("error: --hf-first can't be used with a magnet or infohash")
         if args.files:
             sys.exit("error: --file can't be used with a magnet or infohash: they carry every file")
-        _swarm_rate_limits(config, args)
         try:
             magnet.download(m, args.local_dir)
         except (
@@ -378,24 +393,25 @@ def _main():
         return
 
     from huggingface_hub import hf_hub_download, snapshot_download
-    from huggingface_hub.errors import EntryNotFoundError
+    from huggingface_hub.errors import RemoteEntryNotFoundError
 
-    _swarm_rate_limits(config, args)
     if args.hf_first:
         os.environ["PF_HF_FIRST"] = "1"
     if args.files:
         # One file at a time: allow_patterns is a glob, so "model[1].bin" would also match other names, and a
         # pattern that matches nothing is not an error there. This names the file it cannot find instead.
         paths = []
-        for name in args.files:
+        for name in dict.fromkeys(args.files):  # a repeated --file is one download
             try:
                 paths.append(hf_hub_download(args.repo_id, name, revision=args.revision, local_dir=args.local_dir))
-            except EntryNotFoundError:
+            except RemoteEntryNotFoundError as e:
+                if not _missing_from_repo(e):
+                    sys.exit(f"error: {e}")  # the swarm-only GET fallback: its own message is the useful one
                 sys.exit(f"error: {args.repo_id} has no file {name}")
             except Exception as e:  # not an OSError-only path: huggingface_hub raises httpx2 errors
                 sys.exit(f"error: {e}")
         ui.download_summary()
-        print("\n".join(dict.fromkeys(paths)))  # a repeated --file is one download, said once
+        print("\n".join(paths))
         ui.star_hint()
         return
 

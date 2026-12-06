@@ -5,7 +5,13 @@ Downloads HF models over BitTorrent from [Pirate Face](https://pirateface.co) se
 ## Install
 
 ```sh
-pip install pirateface
+uv tool install pirateface
+```
+
+For the Hugging Face hook (transformers, diffusers, `hf download` pulling from the swarm), install into the environment where you run those tools:
+
+```sh
+uv add pirateface        # or: uv pip install pirateface
 ```
 
 Or without installing: `uv run -p 3.13 --with pirateface python your_script.py`. Needs Python 3.12 or 3.13. With `uvx`, pass `-p 3.13`.

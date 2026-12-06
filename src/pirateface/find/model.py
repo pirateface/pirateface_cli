@@ -40,7 +40,7 @@ def find(path, out=sys.stdout):
     print(f"hash: {digest}", file=sys.stderr)
 
     try:
-        rows = rows_by_sha256(digest)
+        rows = rows_by_sha256([digest])[digest]
     except (Unreachable, Unreadable) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

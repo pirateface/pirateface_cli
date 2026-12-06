@@ -37,7 +37,9 @@ def _get_session():
             "enable_upnp": False,
         }
         # Only when asked for: 0 leaves libtorrent's own unlimited default in place.
-        if config.SWARM_UPLOAD_RATE:
+        if config.SWARM_NO_UPLOAD:
+            settings["upload_rate_limit"] = 1  # libtorrent's slowest setting: nothing meaningful leaves
+        elif config.SWARM_UPLOAD_RATE:
             settings["upload_rate_limit"] = config.SWARM_UPLOAD_RATE
         if config.SWARM_DOWNLOAD_RATE:
             settings["download_rate_limit"] = config.SWARM_DOWNLOAD_RATE

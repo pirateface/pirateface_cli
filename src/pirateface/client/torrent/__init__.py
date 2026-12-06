@@ -7,7 +7,10 @@ stays here. Bodies are unchanged; only imports and re-exports moved.
 import contextlib
 from pathlib import Path
 
+import libtorrent as lt
+
 from pirateface import config
+from pirateface._internal.atomic import write_bytes
 from pirateface.client import alerts
 from pirateface.client.files import NotInTorrent, Unavailable, Unsafe, _file_index, _relative, files_in, real_files
 from pirateface.client.torrent.handle import _handle, _revive_if_finished
@@ -24,6 +27,7 @@ __all__ = [
     "fetch_file",
     "files_in",
     "real_files",
+    "save_torrent",
     "swarm_files",
 ]
 
@@ -39,6 +43,13 @@ def swarm_files(repo_id, magnet=None, where=None):
         ti = h.torrent_file()
         fs = ti.files()
         return [(_relative(ti, i), fs.file_size(i)) for i in real_files(fs)]
+
+
+def save_torrent(path, repo_id=None, magnet=None):
+    """Write the swarm's metainfo to path, the info dict only: no announce list. The handle has to exist
+    already (this runs after a download), so a repo that is not on Pirate Face saves nothing."""
+    h = _handle(repo_id, magnet=magnet)
+    write_bytes(path, lt.bencode({"info": lt.bdecode(h.torrent_file().info_section())}))
 
 
 def fetch_file(repo_id, filename, stall_timeout=config.STALL_TIMEOUT, magnet=None):

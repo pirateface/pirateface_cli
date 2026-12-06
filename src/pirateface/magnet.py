@@ -7,6 +7,7 @@ waited for, the unsafe-path refusal is the same as the site path's, then every f
 
 import contextlib
 import re
+import sys
 import time
 import urllib.error
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 import libtorrent as lt
 
 from pirateface import config, ui
+from pirateface._internal.atomic import write_bytes
 from pirateface.client import alerts
 from pirateface.client.files import files_in, real_files
 from pirateface.client.torrent.helpers import _wait_until
@@ -103,7 +105,7 @@ def with_metadata(magnet, save_path):
         _get_session().remove_torrent(h)
 
 
-def download(magnet, local_dir):
+def download(magnet, local_dir, save_torrent=None):
     save_path = str(local_dir) if local_dir else "."
     with with_metadata(magnet, save_path) as h:
         info = lt.bdecode(h.torrent_file().info_section())
@@ -117,6 +119,11 @@ def download(magnet, local_dir):
         h.prioritize_pieces([4] * ti.num_pieces())
         _wait_download(h, ti, real, total)
         alerts.flush_to_disk(h)
+        if save_torrent:
+            try:
+                write_bytes(save_torrent, lt.bencode({"info": lt.bdecode(h.torrent_file().info_section())}))
+            except OSError as e:  # the download is complete: a bad --save-torrent path must not undo it
+                print(f"[pirateface] no .torrent saved: {e}", file=sys.stderr, flush=True)
         print(Path(save_path) / ti.name())
 
 

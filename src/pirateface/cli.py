@@ -16,6 +16,14 @@ def _work_name(value):
     return value
 
 
+def _swarm_rate_limits(config, args):
+    """Apply the download's rate caps, already bytes per second, before the libtorrent session exists."""
+    if args.upload_rate is not None:
+        config.SWARM_UPLOAD_RATE = args.upload_rate
+    if args.download_rate is not None:
+        config.SWARM_DOWNLOAD_RATE = args.download_rate
+
+
 def _validate(value, cast, ok, message):
     """argparse `type` for a number: a value that is unparsable or outside `ok` is rejected with one message."""
     try:
@@ -31,8 +39,27 @@ def _max_size(value):
     return _validate(value, int, lambda n: n >= 0, "use a whole number of GiB (0 = no limit)")
 
 
-def _download_rate(value):
+def _mb_per_second(value):
     return _validate(value, float, lambda n: n > 0 and math.isfinite(n), "use a positive number of MB/s")
+
+
+def _swarm_rate(value):
+    """Decimal MB/s as libtorrent's bytes per second, refusing what libtorrent would silently clamp to unlimited."""
+    try:
+        bytes_per_second = int(float(value) * 1_000_000)
+    except (TypeError, ValueError, OverflowError):
+        bytes_per_second = 0
+    if not 1 <= bytes_per_second <= 2**31 - 1:
+        raise argparse.ArgumentTypeError("use a rate between 1 byte/s and 2147 MB/s")
+    return bytes_per_second
+
+
+def _file_path(value):
+    from pirateface.listing import unsafe_path
+
+    if why := unsafe_path(value, windows=os.name == "nt"):
+        raise argparse.ArgumentTypeError(why)
+    return value
 
 
 def _index(module, do_sync):
@@ -107,6 +134,28 @@ def _main():
     d.add_argument("--revision")
     d.add_argument("--local-dir", help="put the files in this folder instead of the Hugging Face cache")
     d.add_argument("--hf-first", action="store_true", help="Hugging Face first, the swarm only when it fails")
+    d.add_argument(
+        "--file",
+        dest="files",
+        action="append",
+        type=_file_path,
+        metavar="PATH",
+        help="download only this file, repeatable (a repo id only: a magnet or infohash carries every file)",
+    )
+    d.add_argument(
+        "--max-upload-rate",
+        dest="upload_rate",
+        type=_swarm_rate,
+        metavar="MB/s",
+        help="cap the swarm's upload at this many decimal MB/s (default: unlimited)",
+    )
+    d.add_argument(
+        "--max-download-rate",
+        dest="download_rate",
+        type=_swarm_rate,
+        metavar="MB/s",
+        help="cap the swarm's download at this many decimal MB/s (default: unlimited)",
+    )
     s = sub.add_parser(
         "seed",
         help="seed it on Pirate Face, or submit it and seed it",
@@ -208,7 +257,7 @@ def _main():
     )
     w.add_argument(
         "--max-download-rate",
-        type=_download_rate,
+        type=_mb_per_second,
         metavar="MB/s",
         help="per-process Hugging Face download rate in decimal MB/s (default: unlimited)",
     )
@@ -302,7 +351,7 @@ def _main():
     if args.cmd == "keep":
         return keep.run(args)
 
-    from pirateface import magnet, ui
+    from pirateface import config, magnet, ui
     from pirateface._internal.regex import REPO_STRICT
     from pirateface.client.files import Unavailable
 
@@ -314,6 +363,9 @@ def _main():
             sys.exit("error: --revision can't be used with a magnet or infohash")
         if args.hf_first:
             sys.exit("error: --hf-first can't be used with a magnet or infohash")
+        if args.files:
+            sys.exit("error: --file can't be used with a magnet or infohash: they carry every file")
+        _swarm_rate_limits(config, args)
         try:
             magnet.download(m, args.local_dir)
         except (
@@ -325,10 +377,28 @@ def _main():
         ui.star_hint()
         return
 
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import hf_hub_download, snapshot_download
+    from huggingface_hub.errors import EntryNotFoundError
 
+    _swarm_rate_limits(config, args)
     if args.hf_first:
         os.environ["PF_HF_FIRST"] = "1"
+    if args.files:
+        # One file at a time: allow_patterns is a glob, so "model[1].bin" would also match other names, and a
+        # pattern that matches nothing is not an error there. This names the file it cannot find instead.
+        paths = []
+        for name in args.files:
+            try:
+                paths.append(hf_hub_download(args.repo_id, name, revision=args.revision, local_dir=args.local_dir))
+            except EntryNotFoundError:
+                sys.exit(f"error: {args.repo_id} has no file {name}")
+            except Exception as e:  # not an OSError-only path: huggingface_hub raises httpx2 errors
+                sys.exit(f"error: {e}")
+        ui.download_summary()
+        print("\n".join(dict.fromkeys(paths)))  # a repeated --file is one download, said once
+        ui.star_hint()
+        return
+
     try:
         path = snapshot_download(args.repo_id, revision=args.revision, local_dir=args.local_dir)
     except Exception as e:  # not an OSError-only path: huggingface_hub raises httpx2 errors

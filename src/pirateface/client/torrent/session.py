@@ -22,22 +22,26 @@ def _get_session():
     global _session
     if _session is None:
         debug = config.flag("PF_DEBUG")
-        _session = lt.session(
-            {
-                "listen_interfaces": config.LISTEN,
-                "user_agent": _user_agent(),
-                "alert_mask": lt.alert.category_t.all_categories
-                if debug
-                else lt.alert.category_t.storage_notification | lt.alert.category_t.dht_notification,
-                # The torrent goes "finished" between files and drops the web seed; reconnect in 2s, not 30s.
-                # Keep close_redundant_connections on: idle web seeds otherwise never request the next file.
-                "urlseed_wait_retry": 2,
-                # The tracker hands out a 60s interval to peers that are moving data; libtorrent's default floor is 300s.
-                "min_announce_interval": 60,
-                # The session destructor waits on UPnP unmapping the router port, which can take 20s+ and outlast Ctrl-C.
-                "enable_upnp": False,
-            }
-        )
+        settings = {
+            "listen_interfaces": config.LISTEN,
+            "user_agent": _user_agent(),
+            "alert_mask": lt.alert.category_t.all_categories
+            if debug
+            else lt.alert.category_t.storage_notification | lt.alert.category_t.dht_notification,
+            # The torrent goes "finished" between files and drops the web seed; reconnect in 2s, not 30s.
+            # Keep close_redundant_connections on: idle web seeds otherwise never request the next file.
+            "urlseed_wait_retry": 2,
+            # The tracker hands out a 60s interval to peers that are moving data; libtorrent's default floor is 300s.
+            "min_announce_interval": 60,
+            # The session destructor waits on UPnP unmapping the router port, which can take 20s+ and outlast Ctrl-C.
+            "enable_upnp": False,
+        }
+        # Only when asked for: 0 leaves libtorrent's own unlimited default in place.
+        if config.SWARM_UPLOAD_RATE:
+            settings["upload_rate_limit"] = config.SWARM_UPLOAD_RATE
+        if config.SWARM_DOWNLOAD_RATE:
+            settings["download_rate_limit"] = config.SWARM_DOWNLOAD_RATE
+        _session = lt.session(settings)
         alerts.start_pump(_session, debug)
     return _session
 

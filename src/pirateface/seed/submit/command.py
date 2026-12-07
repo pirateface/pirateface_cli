@@ -11,16 +11,16 @@ from pirateface.client import api
 from pirateface.config import SEEDS
 from pirateface.seed import hub, package, proofs, user
 from pirateface.seed.per_file.command import seed_model
-from pirateface.seed.submit_helpers import (
+from pirateface.seed.submit.helpers import (
     TERMS_VERSION,
     UPGRADE,
     Answers,
     build_torrent,
     start_seeding,
 )
-from pirateface.seed.submit_payload import evidence_for, print_dry_run, request_body
-from pirateface.seed.submit_request import confirm_and_post
-from pirateface.seed.submit_validate import (
+from pirateface.seed.submit.payload import evidence_for, print_dry_run, request_body
+from pirateface.seed.submit.request import confirm_and_post
+from pirateface.seed.submit.validate import (
     check_client_version,
     check_hugging_face,
     check_web_seed,

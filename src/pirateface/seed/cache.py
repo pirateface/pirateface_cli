@@ -9,7 +9,8 @@ from pirateface._internal.folders import folder_repo
 from pirateface._internal.regex import EXTRA, SHARD, WEIGHT
 from pirateface.client import api
 from pirateface.config import API
-from pirateface.seed import command, hub, submit, user
+from pirateface.seed import command, hub, user
+from pirateface.seed.submit.command import submit_new
 
 HOURLY_LIMIT = 200  # submissions per account per hour, enforced by the site
 
@@ -143,7 +144,7 @@ def seed_cache(per_file=False):
                 command.seed_listed(repo, snap, key, per_file)
             else:
                 tries += 1
-                submit.submit_new(repo, snap, rev, key, per_file=per_file)
+                submit_new(repo, snap, rev, key, per_file=per_file)
         except user.RateLimited:
             later.append(repo)
             tries = HOURLY_LIMIT

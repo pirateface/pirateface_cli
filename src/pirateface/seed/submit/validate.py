@@ -5,7 +5,7 @@ from pirateface._internal.regex import COMMIT_ANY as COMMIT
 from pirateface.client import api
 from pirateface.config import API
 from pirateface.seed import hub
-from pirateface.seed.submit_helpers import UPGRADE
+from pirateface.seed.submit.helpers import UPGRADE
 from pirateface.seed.user import SeedError
 
 

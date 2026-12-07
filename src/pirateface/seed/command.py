@@ -1,5 +1,5 @@
 """pf seed: share a model on Pirate Face. Listed already -> seed it (here). Not listed -> package, submit and seed it
-(submit.py). --hf-cache does that for the whole Hugging Face cache (cache.py). Local files are only read, never changed."""
+(submit/). --hf-cache does that for the whole Hugging Face cache (cache.py). Local files are only read, never changed."""
 
 import os
 import sys
@@ -11,8 +11,9 @@ from pirateface._internal.regex import COMMIT_ANY, REPO_STRICT, WEIGHT
 from pirateface.client import api, torrent
 from pirateface.config import API, SEEDS
 from pirateface.index import seeding as index_seeding
-from pirateface.seed import clients, package, submit, upgrade, user
+from pirateface.seed import clients, package, upgrade, user
 from pirateface.seed.per_file.command import seed_model, update_all
+from pirateface.seed.submit.command import start_seeding, submit, submit_new
 from pirateface.seed.user import SeedError
 
 
@@ -87,7 +88,7 @@ def seed_listed(repo, src, key, per_file=False):
             f"    This listing is v1 only. Pieces that cross a file edge also hold the next file's bytes, so the client fetches those too and rewrites the edges of your files with the same bytes (your files stay intact). To seed only your files, rebuild it as a hybrid from a complete copy: pf seed --upgrade {repo}"
         )
     upgrade.nudge(repo, name)
-    submit.start_seeding(repo, data, save_dir, v1, v2, name, trackers, torrent_path, wait=False, per_file=per_file)
+    start_seeding(repo, data, save_dir, v1, v2, name, trackers, torrent_path, wait=False, per_file=per_file)
     if per_file:
         seed_model(data, save_dir, v1, label=repo)
 
@@ -107,7 +108,7 @@ def seed(repo, folder=None, revision=None, per_file=False):
         raise SeedError(f"accept the license terms at {API}/{repo}")
     if answer.not_listed:
         src = Path(folder) if folder else local_copy(repo, revision, download=True)
-        submit.submit_new(repo, src, revision or (None if folder else src.name), key, per_file=per_file)
+        submit_new(repo, src, revision or (None if folder else src.name), key, per_file=per_file)
     else:
         src = Path(folder) if folder else local_copy(repo, answer.entry.get("revision"), download=False)
         seed_listed(repo, src, key, per_file)
@@ -143,7 +144,7 @@ def run(args):
                 raise SeedError("--comfyui can't be combined with other seed modes")
             args.from_cache = True  # --comfyui implies --from-cache
         if args.cmd == "submit":
-            submit.submit(args)
+            submit(args)
         elif args.repo_id and (m := magnet.target_magnet(args.repo_id)):
             if args.revision:
                 raise SeedError("--revision can't be used with a magnet or infohash")

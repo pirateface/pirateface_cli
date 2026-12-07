@@ -4,7 +4,7 @@ import json
 
 from pirateface.config import API
 from pirateface.seed import package, user
-from pirateface.seed.submit_helpers import TERMS_VERSION
+from pirateface.seed.submit.helpers import TERMS_VERSION
 from pirateface.seed.user import SeedError
 
 

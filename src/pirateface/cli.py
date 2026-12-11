@@ -125,6 +125,8 @@ def _index(module, do_sync):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
     try:
         return _main()
     except KeyboardInterrupt:

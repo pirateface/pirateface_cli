@@ -16,6 +16,8 @@ Layout rules libtorrent follows, and so this does:
 """
 
 import hashlib
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 BLOCK = 16384
@@ -126,12 +128,13 @@ def files_under(root):
     return [p for p in paths if p[0] != ".pad"]
 
 
-def build(root, trackers, plen=None, sums=None, blocks=None, paths=None):
+def build(root, trackers, plen=None, sums=None, blocks=None, paths=None, *, threads=1):
     """Hybrid torrent of the folder root (its name is the torrent's name). Returns (bytes, v1 hex, v2 hex).
     sums: a dict to fill with each file's SHA-256, read in the same pass. blocks: as for build_from().
     paths: the files to pack, relative POSIX paths as strings (or lists of components), or None to walk the
     folder itself. The caller's staged list is preferred over a fresh walk: the folder may hold files the
-    stage step refused, which must never be hashed or published into the torrent."""
+    stage step refused, which must never be hashed or published into the torrent. threads: as for
+    build_from()."""
     root = Path(root)
     if paths is None:
         paths = files_under(root)
@@ -141,7 +144,7 @@ def build(root, trackers, plen=None, sums=None, blocks=None, paths=None):
         raise ValueError("no files to put in the torrent")
     if plen is None:
         plen = piece_length(sum(root.joinpath(*p).stat().st_size for p in paths))
-    return build_from(root.absolute().name, from_folder(root, paths), trackers, plen, sums, blocks)
+    return build_from(root.absolute().name, from_folder(root, paths), trackers, plen, sums, blocks, threads=threads)
 
 
 def _hash_file(path, opener, *, partial, per_piece, plen, piece_pad, v1, blocks, sums, on_piece, first):
@@ -154,7 +157,7 @@ def _hash_file(path, opener, *, partial, per_piece, plen, piece_pad, v1, blocks,
     on_piece: called at each piece boundary with the stream so far; the caller owns the stream's resumable hash.
     """
     size = 0
-    leaves, piece_roots, root, layer = [], [], b"", b""
+    leaves, piece_roots = [], []
     if partial and partial["path"] == path:
         size = partial["offset"]
         pieces = bytes.fromhex(partial["v1"])
@@ -180,18 +183,77 @@ def _hash_file(path, opener, *, partial, per_piece, plen, piece_pad, v1, blocks,
                     on_piece(path, size, b"".join(v1.done[first:]), b"".join(piece_roots), f)
     if whole:
         sums[path] = whole.hexdigest()
-    if size > plen:
-        if leaves:
-            piece_roots.append(_merkle(leaves + [ZERO] * (per_piece - len(leaves)), ZERO))
-        root = _merkle(piece_roots, piece_pad)
-        layer = b"".join(piece_roots)
-    elif size:
-        root = piece_roots[0] if piece_roots else _merkle(leaves, ZERO)
+    root, layer = _file_v2(size, leaves, piece_roots, per_piece, plen, piece_pad)
     return size, root, layer
 
 
+def _file_v2(size, leaves, piece_roots, per_piece, plen, piece_pad):
+    """One file's (pieces root, piece layer) from its streamed state: a file longer than one piece pads its
+    last piece to whole blocks for the root and stores its piece layer, else it hashes only its own blocks."""
+    if size > plen:
+        if leaves:
+            piece_roots.append(_merkle(leaves + [ZERO] * (per_piece - len(leaves)), ZERO))
+        return _merkle(piece_roots, piece_pad), b"".join(piece_roots)
+    if size:
+        return (piece_roots[0] if piece_roots else _merkle(leaves, ZERO)), b""
+    return b"", b""
+
+
+def _hash_file_parallel(opener, *, per_piece, plen, piece_pad, padded, keep_sums, keep_blocks):
+    """Hash one file with no shared state, so files can be hashed concurrently: streams its BLOCK reads the
+    way _hash_file() does, into per-file v1 piece hashes, an optional whole-file SHA-256 and an optional
+    file of block hashes (a TemporaryFile the caller consumes and closes, or this function on error).
+
+    BEP 47 padding aligns every file to a piece boundary in a multi-file torrent, so this file's v1 pieces
+    are complete on their own: its zero pad folds into the last piece, fed in BLOCK-sized chunks so many
+    concurrent pads do not each allocate a whole piece of zeros. Returns
+    (size, root, layer, v1 piece hashes, whole-file hex or None, block-hash file or None).
+    """
+    size, leaves, piece_roots = 0, [], []
+    v1 = _V1Pieces(plen)
+    whole = hashlib.sha256() if keep_sums else None
+    block_file = tempfile.TemporaryFile(prefix="pf-blocks-") if keep_blocks else None  # noqa: SIM115  # closed by caller, or the except below
+    try:
+        with opener() as f:
+            while block := f.read(BLOCK):
+                size += len(block)
+                v1.add(block)
+                if whole:
+                    whole.update(block)
+                digest = hashlib.sha256(block).digest()
+                leaves.append(digest)
+                if block_file:
+                    block_file.write(digest)
+                if len(leaves) == per_piece:
+                    piece_roots.append(_merkle(leaves, ZERO))
+                    leaves = []
+        if padded and size:
+            pad = -size % plen
+            while pad:
+                take = min(pad, BLOCK)
+                v1.add(bytes(take))
+                pad -= take
+        root, layer = _file_v2(size, leaves, piece_roots, per_piece, plen, piece_pad)
+    except BaseException:
+        if block_file is not None:
+            block_file.close()
+        raise
+    return size, root, layer, v1.finish(), whole.hexdigest() if whole else None, block_file
+
+
 def build_from(
-    name, sources, trackers, plen, sums=None, blocks=None, done=None, on_file=None, partial=None, on_piece=None
+    name,
+    sources,
+    trackers,
+    plen,
+    sums=None,
+    blocks=None,
+    done=None,
+    on_file=None,
+    partial=None,
+    on_piece=None,
+    *,
+    threads=1,
 ):
     """Hybrid torrent from sources: (path parts, opener) pairs in torrent order (from_folder sorts them).
 
@@ -204,9 +266,21 @@ def build_from(
     file is finished on a piece boundary (every file once pads are added), so a run can be resumed there.
     partial: the saved offset, v1 hashes and v2 roots of an interrupted file. on_piece receives the completed
     piece state and stream at each piece boundary; the caller owns the stream's resumable whole-file hash.
+    threads: hash at most this many files at once. hashlib releases the GIL, so threads scale across cores;
+    the bencoded torrent and both infohashes are identical either way. The default 1 runs the sequential
+    path exactly, with its piece checkpoints. Parallel mode (threads > 1) honours done, fills sums, keeps
+    block hashes in torrent order and calls on_file once per newly hashed file in torrent order, but not
+    partial or on_piece: piece checkpoints resume one stream's sequential whole-file hash, which files
+    hashed concurrently do not share.
     """
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise ValueError("threads must be a whole number of at least 1")
     if partial and sums is not None:
         raise ValueError("partial streams must provide their own resumable whole-file hash")
+    if threads > 1:
+        if partial or on_piece:
+            raise ValueError("piece checkpoints (partial, on_piece) need sequential hashing; use threads=1")
+        return _build_parallel(name, sources, trackers, plen, sums, blocks, done, on_file, threads)
     per_piece = blocks_per_piece(plen)
     piece_pad = _merkle([ZERO] * per_piece, ZERO)
     v1 = _V1Pieces(plen)
@@ -237,28 +311,119 @@ def build_from(
                 if v1.filled:
                     pieces += v1.hash.copy().digest()
                 on_file(path, (size, root, layer, pieces))
-        entry = {"length": size}
-        if root:
-            entry["pieces root"] = root
-        if layer:
-            layers[root] = layer
-        node = tree
-        for p in parts:
-            node = node.setdefault(p, {})
-        node[""] = entry
-        files.append({"length": size, "path": parts})
-        pad = -size % plen
-        if pad and padded:
-            pad_index += 1
-            files.append({"attr": "p", "length": pad, "path": [".pad", f"{pad_index}-{pad}"]})
+        pad_index = _file_entries(files, tree, layers, parts, size, root, layer, plen, pad_index, padded)
+    return _encode(name, trackers, plen, tree, files, layers, v1.finish())
+
+
+def _file_entries(files, tree, layers, parts, size, root, layer, plen, pad_index, padded):
+    """Add one file to the file list and file tree, plus its BEP 47 pad file when it does not end on a
+    piece boundary; returns the pad count afterwards."""
+    entry = {"length": size}
+    if root:
+        entry["pieces root"] = root
+    if layer:
+        layers[root] = layer
+    node = tree
+    for p in parts:
+        node = node.setdefault(p, {})
+    node[""] = entry
+    files.append({"length": size, "path": parts})
+    pad = -size % plen
+    if pad and padded:
+        pad_index += 1
+        files.append({"attr": "p", "length": pad, "path": [".pad", f"{pad_index}-{pad}"]})
+    return pad_index
+
+
+def _encode(name, trackers, plen, tree, files, layers, pieces):
+    """The finished torrent: info dict over the assembled file tree and v1 pieces, then both infohashes."""
     info = {
         "file tree": tree,
         "files": files,
         "meta version": 2,
         "name": name,
         "piece length": plen,
-        "pieces": v1.finish(),
+        "pieces": pieces,
     }
     torrent = {"announce": trackers[0], "announce-list": [[t] for t in trackers], "info": info, "piece layers": layers}
     encoded_info = bencode(info)
     return bencode(torrent), hashlib.sha1(encoded_info).hexdigest(), hashlib.sha256(encoded_info).hexdigest()
+
+
+def _build_parallel(name, sources, trackers, plen, sums, blocks, done, on_file, threads):
+    """Hash files concurrently, then assemble in torrent order: the same bytes build_from() builds one file
+    at a time. At most threads*2 files are hashed at once and each file's block hashes are drained into
+    blocks in torrent order as its result arrives, so a repo with more files than the process's open-file
+    limit cannot exhaust it. Results are keyed by source index; on_file(path, tuple) is called once per
+    newly hashed file, in torrent order, with that file's complete v1 piece hashes."""
+    per_piece = blocks_per_piece(plen)
+    piece_pad = _merkle([ZERO] * per_piece, ZERO)
+    padded = len(sources) > 1
+    pending = [
+        (index, opener) for index, (parts, opener) in enumerate(sources) if not (done and "/".join(parts) in done)
+    ]
+
+    def hash_one(opener):
+        return _hash_file_parallel(
+            opener,
+            per_piece=per_piece,
+            plen=plen,
+            piece_pad=piece_pad,
+            padded=padded,
+            keep_sums=sums is not None,
+            keep_blocks=blocks is not None,
+        )
+
+    results = {}  # source index -> (size, root, layer, v1 piece hashes, whole-file hex or None)
+    outstanding = []  # (source index, future) not drained yet, in torrent order
+    remaining = iter(pending)
+    pool = ThreadPoolExecutor(max_workers=threads)
+    try:
+        for _ in range(min(threads * 2, len(pending))):
+            index, opener = next(remaining)
+            outstanding.append((index, pool.submit(hash_one, opener)))
+        while outstanding:
+            index, future = outstanding[0]
+            size, root, layer, file_pieces, whole_hex, block_file = future.result()
+            outstanding.pop(0)
+            if block_file is not None:
+                try:
+                    if blocks is not None:
+                        blocks.begin("/".join(sources[index][0]))
+                        block_file.seek(0)
+                        while digest := block_file.read(32):
+                            blocks.add(digest)
+                finally:
+                    block_file.close()
+            results[index] = (size, root, layer, file_pieces, whole_hex)
+            nxt = next(remaining, None)
+            if nxt is not None:
+                outstanding.append((nxt[0], pool.submit(hash_one, nxt[1])))
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+        def close_result(future):
+            try:
+                result = future.result()
+            except BaseException:
+                return  # the failed worker already closed its own block hash file
+            if result[-1] is not None:
+                result[-1].close()
+
+        for _, future in outstanding:
+            close_result(future)
+    files, tree, layers, piece_chunks = [], {}, {}, []
+    pad_index = 0
+    for index, (parts, _) in enumerate(sources):
+        path = "/".join(parts)
+        if done and path in done:
+            size, root, layer, file_pieces = done[path]
+        else:
+            size, root, layer, file_pieces, whole_hex = results[index]
+            if sums is not None:
+                sums[path] = whole_hex
+            if on_file:
+                on_file(path, (size, root, layer, file_pieces))
+        piece_chunks.append(file_pieces)
+        pad_index = _file_entries(files, tree, layers, parts, size, root, layer, plen, pad_index, padded)
+    return _encode(name, trackers, plen, tree, files, layers, b"".join(piece_chunks))

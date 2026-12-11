@@ -66,6 +66,19 @@ def _fleet_budget(value):
         raise argparse.ArgumentTypeError(str(e)) from None
 
 
+def _hashing_threads(value):
+    """--hashing-threads at parse time, so an unusable value stops every pf seed/submit mode before any work."""
+    from pirateface.seed.submit.helpers import MAX_HASHING_THREADS
+
+    try:
+        threads = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number") from None
+    if not 1 <= threads <= MAX_HASHING_THREADS:
+        raise argparse.ArgumentTypeError(f"must be from 1 to {MAX_HASHING_THREADS}")
+    return threads
+
+
 def _missing_from_repo(error):
     """True only when the file's metadata request said it is not in the repo: an offline or swarm-only GET also
     reports EntryNotFound, and its own message is the one the user needs."""
@@ -222,6 +235,14 @@ def _main():
     )
     model.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
     model.add_argument(
+        "--hashing-threads",
+        type=_hashing_threads,
+        default=None,
+        metavar="N",
+        help="hash up to N files at once while building the torrent (1 to 256; default: 1, or PF_HASHING_THREADS; "
+        "1 reads a disk in order)",
+    )
+    model.add_argument(
         "--hf-cache", action="store_true", help="every complete model in the Hugging Face cache, asking per model"
     )
     model.add_argument(
@@ -274,6 +295,14 @@ def _main():
     u.add_argument("folder", nargs="?", help="the model's files")
     u.add_argument("--repo", help="Hugging Face id, author/model")
     u.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
+    u.add_argument(
+        "--hashing-threads",
+        type=_hashing_threads,
+        default=None,
+        metavar="N",
+        help="hash up to N files at once while building the torrent (1 to 256; default: 1, or PF_HASHING_THREADS; "
+        "1 reads a disk in order)",
+    )
     u.add_argument("--name", help="torrent name (default: the folder's name)")
     u.add_argument("--out", help="where the .torrent and file links go (default: ./pirateface-NAME)")
     u.add_argument("--direct", action="store_true", help="your own model, not on Hugging Face: no Hugging Face check")

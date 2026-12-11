@@ -16,6 +16,7 @@ from pirateface.seed.submit.helpers import (
     UPGRADE,
     Answers,
     build_torrent,
+    hashing_threads,
     start_seeding,
 )
 from pirateface.seed.submit.payload import evidence_for, print_dry_run, request_body
@@ -61,6 +62,7 @@ def submit_new(
     dry_run=False,
     command="pf seed",
     per_file=False,
+    threads=1,
 ):
     """Package src, check it against Hugging Face (unless direct), start seeding, then submit.
     A dry run stops before the torrent client and the POST, and prints what it would send."""
@@ -77,7 +79,7 @@ def submit_new(
     trackers = api.trackers(key) if key else api.TRACKERS
 
     with proofs.sidecar() as blocks:
-        paths, sums, data, v1, v2 = build_torrent(src, save_dir, name, trackers, blocks)
+        paths, sums, data, v1, v2 = build_torrent(src, save_dir, name, trackers, blocks, threads)
         torrent_path = out / f"{name}.torrent"
         write_bytes(torrent_path, data)
 
@@ -126,6 +128,7 @@ def submit(args):
     if package.unportable([name]):
         raise SeedError(f"{name!r} can't be a folder name on Windows; pass --name")
     out = Path(args.out) if args.out else Path.cwd() / f"pirateface-{name}"
+    threads = hashing_threads(args.hashing_threads)
     # A dry run needs no key: without one the torrent gets only the public trackers (same infohash).
     key = user.read_key() if args.dry_run else user.load_key()
     submit_new(
@@ -140,4 +143,5 @@ def submit(args):
         web_seed=args.web_seed,
         dry_run=args.dry_run,
         command="pf submit",
+        threads=threads,
     )

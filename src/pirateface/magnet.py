@@ -130,25 +130,20 @@ def download(magnet, local_dir, save_torrent=None):
 def seed(magnet, folder):
     from pirateface.seed import clients, user
 
-    folder = Path(folder).resolve()  # qBittorrent puts a relative path under its own default save path
+    folder = Path(folder).resolve()  # relative paths otherwise resolve under the client's default save path
+    client = clients.v2_client_or_fail()
     try:
-        qbt = clients.QBittorrent()
-    except clients.LoginRefused as e:
-        raise user.SeedError(str(e)) from e
-    except (urllib.error.URLError, OSError) as e:
-        raise clients.qbittorrent_unreachable() from e
-    try:
-        qbt.add_magnet(magnet, str(folder))
+        client.add_magnet(magnet, str(folder))
     except urllib.error.HTTPError as e:
         if e.code == 409:  # qBittorrent 5.x refuses an add, such as a torrent it already has, with 409
-            raise user.SeedError("qBittorrent refused the magnet (it may already have this torrent)") from e
+            raise user.SeedError(f"{client.name} refused the magnet (it may already have this torrent)") from e
         raise user.SeedError(str(e)) from e
     except (RuntimeError, OSError) as e:
         raise user.SeedError(str(e)) from e
     hashes = lt.parse_magnet_uri(magnet).info_hashes
     infohash = str(hashes.v1) if hashes.has_v1() else str(hashes.v2)
     print(
-        f"==> {infohash} added to qBittorrent with the files in {folder}. "
-        "qBittorrent fetches the file list over the DHT, checks the files, then seeds."
+        f"==> {infohash} added to {client.name} with the files in {folder}. "
+        f"{client.name} fetches the file list over the DHT, checks the files, then seeds."
     )
     print("    a magnet or infohash is seeded over the DHT only; the Pirate Face tracker adds no peers here.")

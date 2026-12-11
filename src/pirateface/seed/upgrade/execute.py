@@ -54,7 +54,7 @@ def upgrade_one(qbt, key, repo, infohash=None, report=True):
         qbt.add(data, entry["save_path"], skip_checking=True)  # every byte was just hashed
     if not entry.get("infohash_v2"):  # only v1-only entries; never drop a hybrid
         qbt.remove(entry["hash"])
-    print(f"    Seeding the hybrid ({new_v1}) from the same files; the v1 torrent is out of qBittorrent.")
+    print(f"    Seeding the hybrid ({new_v1}) from the same files; the v1 torrent is out of {qbt.name}.")
     print("    Seeders of the old torrent get told to switch: pf seed --upgrade")
     return seed_model(data, entry["save_path"], new_v1, verified=True, label=repo, report=report)
 
@@ -109,8 +109,8 @@ def switch(qbt, t, status, trackers):
 def switch_all():
     """Every v1-only Pirate Face torrent in qBittorrent that Pirate Face replaced: add the replacement on the same
     files, then drop the old one. qBittorrent checks the files against the new torrent; nothing is downloaded."""
-    print("==> Switching replaced Pirate Face torrents in qBittorrent")
     qbt = _qbittorrent()
+    print(f"==> Switching replaced Pirate Face torrents in {qbt.name}")
     trackers = api.trackers(user.load_key())
     switched = skipped = 0
     for t in qbt.torrents():

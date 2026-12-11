@@ -56,6 +56,16 @@ def _swarm_rate(value):
     return bytes_per_second
 
 
+def _fleet_budget(value):
+    """--budget as a byte count: a human binary size (200G, 1.5T) or a bare whole number of bytes."""
+    from pirateface.fleet.size import parse_budget
+
+    try:
+        return parse_budget(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
 def _missing_from_repo(error):
     """True only when the file's metadata request said it is not in the repo: an offline or swarm-only GET also
     reports EntryNotFound, and its own message is the one the user needs."""
@@ -131,6 +141,7 @@ def _main():
             "  pf seed --update-per-file    per-file swarms for what you already seed\n"
             "  pf seed --upgrade org/model  v1 only becomes hybrid v1+v2\n"
             "  pf work --once               one queued model, from Hugging Face\n"
+            "  pf fleet --budget SIZE       pledge disk space; auto-rotate the most-needed model files\n"
             "  pf restore PATH              put a .torrent back on a listing\n"
             "  pf index [--sync|--add]      show the cached index, mirror it, or add it to qBittorrent\n"
             "  pf keep publish|resolve      a magnet pointer on the DHT, found by repo id\n"
@@ -302,6 +313,41 @@ def _main():
         help="per-process Hugging Face download rate in decimal MB/s (default: unlimited)",
     )
     w.add_argument("-y", "--yes", action="store_true", help="skip the prompt; only on the user's explicit OK")
+    fl = sub.add_parser(
+        "fleet",
+        help="pledge a disk budget; download and seed the most-needed model files",
+        description="Pledge a disk budget. The fleet downloads the individual model files the network needs "
+        "most -- ranked by scarcity and demand -- into a dedicated folder, and seeds them from there. It "
+        "re-checks the plan about every 45 minutes and evicts only the files the plan names, and only when "
+        "higher-priority files need the space. Files are only ever placed inside the fleet directory; user "
+        "download folders are never touched. Keeps running to keep seeding; Ctrl-C stops it.",
+    )
+    fl.add_argument(
+        "--budget",
+        required=True,
+        type=_fleet_budget,
+        metavar="SIZE",
+        help="disk space to pledge: a size like 200G or 1.5T (binary units), or a whole number of bytes",
+    )
+    fl.add_argument(
+        "--dir",
+        metavar="PATH",
+        help="the fleet directory (default: a fleet subdirectory of the CLI's cache directory)",
+    )
+    fl.add_argument(
+        "--max-down",
+        dest="max_down",
+        type=_swarm_rate,
+        metavar="MB/s",
+        help="cap the fleet's download at this many decimal MB/s (default: unlimited)",
+    )
+    fl.add_argument(
+        "--max-up",
+        dest="max_up",
+        type=_swarm_rate,
+        metavar="MB/s",
+        help="cap the fleet's upload at this many decimal MB/s (default: unlimited)",
+    )
     r = sub.add_parser(
         "restore",
         help="put a missing .torrent back on a listing",
@@ -374,6 +420,11 @@ def _main():
         from pirateface import work
 
         return work.run(args)
+
+    if args.cmd == "fleet":
+        from pirateface import fleet
+
+        return fleet.run(args)
 
     if args.cmd == "restore":
         from pirateface import restore

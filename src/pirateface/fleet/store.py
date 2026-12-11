@@ -1,0 +1,84 @@
+"""The fleet directory's state: which files this command placed there, and what it may evict.
+
+The manifest is the only record of ownership: eviction deletes files only when a manifest entry names
+them and the plan's evict list also names them, so nothing outside the fleet's own placements is ever
+touched. Every path is re-checked against the fleet directory at delete time."""
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pirateface._internal.atomic import write_bytes
+
+MANIFEST = "state.json"
+
+
+class StoreError(Exception):
+    """The fleet directory's manifest could not be read: the command refuses to run rather than guess
+    what it owns."""
+
+
+@dataclass(frozen=True)
+class HeldFile:
+    path: str  # the file's path inside its torrent (what the plan names)
+    file_root: str
+    infohash: str
+    repo_id: str
+    torrent_name: str  # the folder the torrent writes under the fleet directory
+    size_bytes: int
+
+
+@dataclass
+class Store:
+    fleet_dir: Path
+    entries: list = field(default_factory=list)
+
+    def load(self):
+        """The manifest's entries; an empty fleet directory holds nothing."""
+        manifest = self.fleet_dir / MANIFEST
+        if not manifest.exists():
+            return
+        try:
+            body = json.loads(manifest.read_text())
+            self.entries = [HeldFile(**entry) for entry in body["entries"]]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise StoreError(f"could not read the fleet directory's manifest ({manifest}): {e}") from e
+
+    def save(self):
+        write_bytes(
+            self.fleet_dir / MANIFEST,
+            json.dumps({"entries": [entry.__dict__ for entry in self.entries]}, indent=1).encode(),
+        )
+
+    def held_roots(self):
+        """The distinct file roots held, falling back to the infohash when a plan carried no file root:
+        what the plan's holding parameter asks with."""
+        return list(dict.fromkeys(entry.file_root or entry.infohash for entry in self.entries))
+
+    def evictable(self, evict):
+        return evictable(self.entries, evict)
+
+
+def evictable(entries, evict):
+    """The held entries the plan's evict list names, by file root, infohash or infohash/path."""
+    named = set(evict)
+    return [
+        entry
+        for entry in entries
+        if entry.file_root in named or entry.infohash in named or f"{entry.infohash}/{entry.path}" in named
+    ]
+
+
+def on_disk(fleet_dir, entry):
+    """True when the entry's file is still inside the fleet directory: the one check every delete and
+    every byte count goes through."""
+    path = (fleet_dir / entry.torrent_name / entry.path).resolve()
+    return path.is_file() and path.is_relative_to(fleet_dir.resolve())
+
+
+def file_path(fleet_dir, entry):
+    return fleet_dir / entry.torrent_name / entry.path
+
+
+def occupied_bytes(fleet_dir, entries):
+    return sum(entry.size_bytes for entry in entries if on_disk(fleet_dir, entry))

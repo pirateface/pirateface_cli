@@ -142,25 +142,47 @@ def _piece_agrees(data, path, src):
     return _v1_agrees(file, info, size, path.split("/"))
 
 
+def _torrent_entry_sizes(info):
+    """Path -> file length for the torrent's file entries, keyed like the listing's paths (a slash-separated
+    path for a multi-file torrent; empty for a single-file torrent, whose entry is named after the torrent)."""
+    sizes = {}
+    for entry in info.get(b"files") or []:
+        path = entry.get(b"path")
+        length = entry.get(b"length")
+        if isinstance(path, list) and length is not None:
+            sizes["/".join(part.decode() for part in path)] = length
+    return sizes
+
+
 def _quant_holds(repo, src, q):
     """True, False or None: whether src holds the contents this quant publishes. False when a shared file's
-    published size or the candidate .torrent's piece hashes disagree; None when nothing here can tell the
-    candidates apart (no sizes published, no hashes a file's bytes can reproduce)."""
+    size disagrees with the candidate .torrent's file entry or the candidate .torrent's piece hashes disagree;
+    None when nothing here can tell the candidates apart (no hashes a file's bytes can reproduce). A match on
+    one shared file never settles it: every shared file is checked, because a new revision can match the first
+    file and differ in a later one."""
     listed = {f["path"]: f for f in q["files"]}
     shared = [p for p in listed if WEIGHT.search(p) and (src / p).is_file()]
-    if any(listed[p].get("size") is not None and listed[p]["size"] != (src / p).stat().st_size for p in shared):
-        return False
-    data = api.torrent_file(repo, q["quant"]) if shared else None
+    if not shared:
+        return None
+    data = api.torrent_file(repo, q["quant"])
     if not data:
         return None
     try:
+        sizes = _torrent_entry_sizes(lt.bdecode(data)[b"info"])
+        for p in sorted(shared):
+            length = sizes.get(p)
+            if length is not None and length != (src / p).stat().st_size:
+                return False
+        verified = False
         for p in sorted(shared):
             verdict = _piece_agrees(data, p, src)
-            if verdict is not None:
-                return verdict
+            if verdict is False:
+                return False
+            if verdict is True:
+                verified = True
+        return True if verified else None
     except Exception:  # the site's .torrent bytes are data, not a contract: unreadable means cannot tell
         return None
-    return None
 
 
 def matching_quant(repo, src):

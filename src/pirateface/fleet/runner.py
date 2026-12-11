@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pirateface import config, ui
 from pirateface.client.torrent.session import _get_session
-from pirateface.fleet import apply, plan
+from pirateface.fleet import apply, heartbeat, plan
 from pirateface.fleet.download import FetchError, fetch_model
 from pirateface.fleet.store import HeldFile, Store, StoreError, file_path, on_disk
 
@@ -38,6 +38,8 @@ def run(args):
         held.load()
     except (OSError, StoreError) as e:
         sys.exit(f"error: could not use the fleet directory {fleet_dir}: {e}")
+    heartbeat.send(args.budget, held.entries)  # the first beat, before the first plan
+    heartbeat.start(args.budget, held)
     try:
         current = plan.fetch(args.budget, held.held_roots())
     except plan.Unavailable as e:
@@ -72,6 +74,7 @@ def _loop(args, fleet_dir, held, current):
             continue
         backoff = BACKOFF_START
         current = nxt
+        heartbeat.send(args.budget, held.entries)  # a beat after every rotation
         time.sleep(POLL_SECONDS * random.uniform(1 - JITTER, 1 + JITTER))
 
 

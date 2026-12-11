@@ -4,7 +4,8 @@ import re
 
 HELP = (
     "Transmission: its remote access (RPC) must be on (TR_HOST, TR_AUTH=user:pass). "
-    "qBittorrent: the Web UI must be on (QBT_URL, QBT_USER, QBT_PASS)."
+    "qBittorrent: the Web UI must be on (QBT_URL, QBT_USER, QBT_PASS). "
+    "spill: the daemon must be running (SPILL_SOCKET)."
 )
 
 

@@ -13,12 +13,12 @@ from pirateface.seed.per_file.adder import Adder
 from pirateface.seed.per_file.files import biggest_file, local_files
 from pirateface.seed.user import SeedError, seeding_tracker
 
-NEEDS_QBITTORRENT = "per-file torrents are BitTorrent v2 only and need qBittorrent (Web UI on)"
+NEEDS_QBITTORRENT = "per-file torrents are BitTorrent v2 only and need qBittorrent (Web UI on) or spill"
 NOT_YET = "    Per-file swarms are not available yet."
 
 
 def qbittorrent():
-    return next((c for c in clients.running() if isinstance(c, clients.QBittorrent)), None)
+    return clients.v2_client()
 
 
 def _load(data, v1):

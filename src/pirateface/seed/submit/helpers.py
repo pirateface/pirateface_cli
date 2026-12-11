@@ -13,8 +13,8 @@ UPGRADE = "uvx -p 3.13 --from pirateface@latest pf ..., or uv tool upgrade pirat
 
 def start_seeding(repo, data, save_dir, v1, v2, name, trackers, torrent_path, wait, per_file=False):
     print("\n==> Start seeding")
-    # Per-file swarms live in qBittorrent, which can only skip their check when it holds the model too.
-    done = clients.add(data, save_dir, v1, prefer=clients.QBittorrent if per_file else None)
+    # Per-file swarms need a BitTorrent v2 client (qBittorrent or spill), which should hold the model too.
+    done = clients.add(data, save_dir, v1, prefer=clients.V2_CLIENTS if per_file else None)
     if done:
         print(f"    {done}")
     elif user.YES:

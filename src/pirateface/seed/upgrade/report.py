@@ -32,4 +32,4 @@ def nudge(repo=None, name=None):
         return
     repos = sorted({s["repo"] for _, s in entries if isinstance(s.get("repo"), str) and s["repo"]})
     names = ", ".join(repos) if repos else "your torrents"
-    print(f"    {len(entries)} superseded torrent(s) in qBittorrent ({names}): switch with: pf seed --upgrade")
+    print(f"    {len(entries)} superseded torrent(s) in your torrent client ({names}): switch with: pf seed --upgrade")

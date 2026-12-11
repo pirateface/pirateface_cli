@@ -77,13 +77,9 @@ class Adder:
         queryable for a moment. If it is still missing the per-file torrent is skipped, naming the model."""
         if not self.mine:
             return
-        h = entry["infohashV2"][:40]  # qBittorrent ids a v2 torrent by its hash cut to 40 digits
         for attempt in range(TRACKER_TRIES):
             try:
-                if self.mine in self.qbt.trackers(h):
-                    return
-                self.qbt.ensure_announce_all()
-                self.qbt.call("torrents/addTrackers", {"hash": h, "urls": self.mine})
+                self.qbt.add_tracker(entry["infohashV2"], self.mine)
                 return
             except urllib.error.HTTPError as exc:
                 if exc.code != 404:

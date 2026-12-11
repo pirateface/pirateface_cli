@@ -1,9 +1,12 @@
 """pf seed: share a model on Pirate Face. Listed already -> seed it (here). Not listed -> package, submit and seed it
 (submit/). --hf-cache does that for the whole Hugging Face cache (cache.py). Local files are only read, never changed."""
 
+import hashlib
 import os
 import sys
 from pathlib import Path
+
+import libtorrent as lt
 
 from pirateface import magnet, ui
 from pirateface._internal.atomic import write_bytes
@@ -12,6 +15,7 @@ from pirateface.client import api, torrent
 from pirateface.config import API, SEEDS
 from pirateface.index import seeding as index_seeding
 from pirateface.seed import clients, package, upgrade, user
+from pirateface.seed.hybrid import BLOCK, ZERO, _merkle, blocks_per_piece, ceil_blocks
 from pirateface.seed.per_file.command import seed_model, update_all
 from pirateface.seed.submit.command import start_seeding, submit, submit_new
 from pirateface.seed.submit.helpers import hashing_threads
@@ -40,17 +44,145 @@ def weights(src, paths):
     return {p for p in paths if WEIGHT.search(p) and Path(src, p).is_file()} if src else set()
 
 
+def _tree_leaf(info, parts):
+    """The file tree's entry for path parts: {b"": {b"length": ..., b"pieces root": ...}}, or None."""
+    node = info.get(b"file tree")
+    for part in parts:
+        node = node.get(part.encode()) if isinstance(node, dict) else None
+        if node is None:
+            return None
+    return node.get(b"") if isinstance(node, dict) else None
+
+
+def _block_hashes(file, start, count):
+    """The first `count` 16 KiB block hashes of the file at file, from byte start."""
+    hashes = []
+    with file.open("rb") as f:
+        f.seek(start)
+        for _ in range(count):
+            block = f.read(BLOCK)
+            if not block:
+                break
+            hashes.append(hashlib.sha256(block).digest())
+    return hashes
+
+
+def _v1_span(info, parts):
+    """(first piece, piece count, zero-padded last piece) of the file among the torrent's v1 pieces, or None
+    when the torrent has no v1 piece list, lacks the file, or packs files without BEP 47 pads so its pieces
+    cross file edges and a file's own bytes cannot reproduce them."""
+    if not info.get(b"pieces"):
+        return None
+    plen = info[b"piece length"]
+    entries = info.get(b"files")
+    if entries is None:
+        return (0, -(-info[b"length"] // plen), False) if b"length" in info else None
+    target = [part.encode() for part in parts]
+    start = 0
+    for index, entry in enumerate(entries):
+        if b"p" in entry.get(b"attr", b""):
+            continue  # a BEP 47 pad fills the piece before it, so it costs no piece of its own
+        after = entries[index + 1] if index + 1 < len(entries) else None
+        padded_after = bool(after and b"p" in after.get(b"attr", b""))
+        if entry[b"path"] == target:
+            if entry[b"length"] % plen and not padded_after and after is not None:
+                return None  # the last piece runs into the next file's bytes
+            return start, -(-entry[b"length"] // plen), padded_after
+        if entry[b"length"] % plen and not padded_after:
+            return None  # pieces cross this file's edge, so start is not a piece boundary
+        start += -(-entry[b"length"] // plen)
+    return None
+
+
+def _v1_agrees(file, info, size, parts):
+    """The v1 piece hashes' verdict on the file: SHA-1 of its first and last piece (a file of one piece
+    hashes once), or None when the torrent has no v1 piece list this can use."""
+    pieces, span = info.get(b"pieces"), _v1_span(info, parts)
+    if not pieces or span is None:
+        return None
+    plen, (start, count, padded) = info[b"piece length"], span
+    if start + count > len(pieces) // 20:
+        return None
+    for index in {0, count - 1}:
+        with file.open("rb") as f:
+            f.seek(index * plen)
+            region = f.read(min(plen, size - index * plen))
+        if padded and len(region) < plen:
+            region += bytes(plen - len(region))
+        if hashlib.sha1(region).digest() != pieces[(start + index) * 20 :][:20]:
+            return False
+    return True
+
+
+def _piece_agrees(data, path, src):
+    """True, False or None: the candidate .torrent's own hashes for path agree with the local file, disagree,
+    or cannot tell (a file of more than one piece with no piece layers and no v1 piece list either). The v2
+    piece layers are checked at the first and last piece and a file of one piece or less against its pieces
+    root: a wrong revision differs throughout, and two pieces are a bounded read."""
+    torrent = lt.bdecode(data)
+    info = torrent[b"info"]
+    plen = info[b"piece length"]
+    file = src / path
+    size = file.stat().st_size
+    if not size:
+        return None
+    leaf = _tree_leaf(info, path.split("/"))
+    if leaf is None and b"files" not in info:
+        leaf = _tree_leaf(info, [info[b"name"].decode()])  # a single-file torrent names the torrent itself
+    root = leaf.get(b"pieces root") if leaf else None
+    if root and size <= plen:
+        return _merkle(_block_hashes(file, 0, ceil_blocks(size)), ZERO) == root
+    if root and size > plen:
+        layer = (torrent.get(b"piece layers") or {}).get(root)
+        if layer is not None:
+            per_piece = blocks_per_piece(plen)
+            first = _merkle(_block_hashes(file, 0, per_piece), ZERO)
+            last = _block_hashes(file, (ceil_blocks(size) - 1) // per_piece * per_piece * BLOCK, per_piece)
+            return layer[:32] == first and layer[-32:] == _merkle(last + [ZERO] * (per_piece - len(last)), ZERO)
+    return _v1_agrees(file, info, size, path.split("/"))
+
+
+def _quant_holds(repo, src, q):
+    """True, False or None: whether src holds the contents this quant publishes. False when a shared file's
+    published size or the candidate .torrent's piece hashes disagree; None when nothing here can tell the
+    candidates apart (no sizes published, no hashes a file's bytes can reproduce)."""
+    listed = {f["path"]: f for f in q["files"]}
+    shared = [p for p in listed if WEIGHT.search(p) and (src / p).is_file()]
+    if any(listed[p].get("size") is not None and listed[p]["size"] != (src / p).stat().st_size for p in shared):
+        return False
+    data = api.torrent_file(repo, q["quant"]) if shared else None
+    if not data:
+        return None
+    try:
+        for p in sorted(shared):
+            verdict = _piece_agrees(data, p, src)
+            if verdict is not None:
+                return verdict
+    except Exception:  # the site's .torrent bytes are data, not a contract: unreadable means cannot tell
+        return None
+    return None
+
+
 def matching_quant(repo, src):
     """The listed quant whose weight files src has most of, or None for the default torrent.
-    A revision can have one torrent per quant (say UD-Q8_K_XL and UD-IQ4_XS)."""
+    A revision can have one torrent per quant (say UD-Q8_K_XL and UD-IQ4_XS). Two listed revisions can also
+    share a quant's filenames with different contents: a tie in the counts is settled by the candidates'
+    own piece hashes, and a tie the hashes cannot settle keeps the list order."""
     answer = api.lookup_soft(repo)  # an outage becomes None; the .torrent fetch reports it
     quants = (answer.entry.get("quants") or []) if answer and answer.found else []
-    best = max(
-        ((q, len(weights(src, [f["path"] for f in q["files"]]))) for q in quants),
-        key=lambda t: t[1],
-        default=(None, 0),
-    )
-    return best[0]["quant"] if best[0] and len(quants) > 1 and best[1] else None
+    held = [(q, weights(src, [f["path"] for f in q["files"]])) for q in quants]
+    best = max((w for _, w in held), key=len, default=set())
+    if len(quants) <= 1 or not best:
+        return None
+    tied = [q for q, w in held if len(w) == len(best)]
+    if len(tied) == 1:
+        return tied[0]["quant"]
+    verdicts = [(q, _quant_holds(repo, src, q)) for q in tied]
+    for q, holds in verdicts:
+        if holds:
+            return q["quant"]
+    kept = [q for q, holds in verdicts if holds is None]
+    return kept[0]["quant"] if len(kept) == 1 else tied[0]["quant"]
 
 
 def seed_listed(repo, src, key, per_file=False):

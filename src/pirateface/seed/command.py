@@ -182,7 +182,7 @@ def run(args):
         elif args.hf_cache:
             from pirateface.seed import cache  # imports this module for seed_listed
 
-            cache.seed_cache(args.per_file)
+            cache.seed_cache(args.per_file, hashing_threads(args.hashing_threads))
         elif args.repo_id:
             if not REPO_STRICT.fullmatch(args.repo_id):
                 raise SeedError(magnet.NOT_A_TARGET.format(target=args.repo_id))

@@ -6,6 +6,8 @@ from pirateface.seed.user import SeedError
 
 TERMS_VERSION = "2026-09-18.2"
 
+MAX_HASHING_THREADS = 256  # beyond this the pool is all context switches, not hashing
+
 UPGRADE = "uvx -p 3.13 --from pirateface@latest pf ..., or uv tool upgrade pirateface, or uv pip install -U pirateface"
 
 
@@ -52,9 +54,11 @@ def hashing_threads(flag):
         try:
             flag = int(raw)
         except ValueError:
-            raise SeedError(f"PF_HASHING_THREADS must be a whole number of at least 1, not {raw!r}") from None
-    if flag < 1:
-        raise SeedError("--hashing-threads (or PF_HASHING_THREADS) must be at least 1")
+            raise SeedError(
+                f"PF_HASHING_THREADS must be a whole number from 1 to {MAX_HASHING_THREADS}, not {raw!r}"
+            ) from None
+    if not 1 <= flag <= MAX_HASHING_THREADS:
+        raise SeedError(f"--hashing-threads (or PF_HASHING_THREADS) must be from 1 to {MAX_HASHING_THREADS}")
     return flag
 
 

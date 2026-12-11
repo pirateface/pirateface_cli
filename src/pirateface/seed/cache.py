@@ -116,7 +116,7 @@ def plan_cache():
             yield row(PlanStatus.SEED, "on Pirate Face; seed it", size)
 
 
-def seed_cache(per_file=False):
+def seed_cache(per_file=False, threads=1):
     """Seed or submit every complete model in the Hugging Face cache, asking per model."""
     plan = []
     for r in plan_cache():
@@ -144,7 +144,7 @@ def seed_cache(per_file=False):
                 command.seed_listed(repo, snap, key, per_file)
             else:
                 tries += 1
-                submit_new(repo, snap, rev, key, per_file=per_file)
+                submit_new(repo, snap, rev, key, per_file=per_file, threads=threads)
         except user.RateLimited:
             later.append(repo)
             tries = HOURLY_LIMIT

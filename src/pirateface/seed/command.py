@@ -14,6 +14,7 @@ from pirateface.index import seeding as index_seeding
 from pirateface.seed import clients, package, upgrade, user
 from pirateface.seed.per_file.command import seed_model, update_all
 from pirateface.seed.submit.command import start_seeding, submit, submit_new
+from pirateface.seed.submit.helpers import hashing_threads
 from pirateface.seed.user import SeedError
 
 
@@ -93,7 +94,7 @@ def seed_listed(repo, src, key, per_file=False):
         seed_model(data, save_dir, v1, label=repo)
 
 
-def seed(repo, folder=None, revision=None, per_file=False):
+def seed(repo, folder=None, revision=None, per_file=False, threads=1):
     if not REPO_STRICT.fullmatch(repo):
         raise SeedError("the repo must look like author/model")
     if revision and not COMMIT_ANY.fullmatch(revision):
@@ -108,7 +109,7 @@ def seed(repo, folder=None, revision=None, per_file=False):
         raise SeedError(f"accept the license terms at {API}/{repo}")
     if answer.not_listed:
         src = Path(folder) if folder else local_copy(repo, revision, download=True)
-        submit_new(repo, src, revision or (None if folder else src.name), key, per_file=per_file)
+        submit_new(repo, src, revision or (None if folder else src.name), key, per_file=per_file, threads=threads)
     else:
         src = Path(folder) if folder else local_copy(repo, answer.entry.get("revision"), download=False)
         seed_listed(repo, src, key, per_file)
@@ -185,7 +186,7 @@ def run(args):
         elif args.repo_id:
             if not REPO_STRICT.fullmatch(args.repo_id):
                 raise SeedError(magnet.NOT_A_TARGET.format(target=args.repo_id))
-            seed(args.repo_id, args.folder, args.revision, args.per_file)
+            seed(args.repo_id, args.folder, args.revision, args.per_file, hashing_threads(args.hashing_threads))
         else:
             raise SeedError(
                 "give a repo (author/model), --hf-cache, --from-cache, --update-trackers, --update-per-file or --upgrade"

@@ -211,6 +211,14 @@ def _main():
     )
     model.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
     model.add_argument(
+        "--hashing-threads",
+        type=int,
+        default=None,
+        metavar="N",
+        help="hash up to N files at once while building the torrent (default: 1, or PF_HASHING_THREADS; "
+        "1 reads a disk in order)",
+    )
+    model.add_argument(
         "--hf-cache", action="store_true", help="every complete model in the Hugging Face cache, asking per model"
     )
     model.add_argument(
@@ -263,6 +271,14 @@ def _main():
     u.add_argument("folder", nargs="?", help="the model's files")
     u.add_argument("--repo", help="Hugging Face id, author/model")
     u.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
+    u.add_argument(
+        "--hashing-threads",
+        type=int,
+        default=None,
+        metavar="N",
+        help="hash up to N files at once while building the torrent (default: 1, or PF_HASHING_THREADS; "
+        "1 reads a disk in order)",
+    )
     u.add_argument("--name", help="torrent name (default: the folder's name)")
     u.add_argument("--out", help="where the .torrent and file links go (default: ./pirateface-NAME)")
     u.add_argument("--direct", action="store_true", help="your own model, not on Hugging Face: no Hugging Face check")

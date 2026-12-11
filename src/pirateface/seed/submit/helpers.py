@@ -1,3 +1,5 @@
+import os
+
 from pirateface import ui
 from pirateface.seed import clients, hybrid, package, user
 from pirateface.seed.user import SeedError
@@ -40,9 +42,25 @@ class Answers:
         return user.ask(prompt)
 
 
-def build_torrent(src, save_dir, name, trackers, blocks=None):
+def hashing_threads(flag):
+    """Resolve the hashing thread count: --hashing-threads, else PF_HASHING_THREADS, else 1. Sequential
+    hashing (1) reads a disk in order and stays gentle on HDDs and on rate-limited sources."""
+    if flag is None:
+        raw = os.environ.get("PF_HASHING_THREADS", "").strip()
+        if not raw:
+            return 1
+        try:
+            flag = int(raw)
+        except ValueError:
+            raise SeedError(f"PF_HASHING_THREADS must be a whole number of at least 1, not {raw!r}") from None
+    if flag < 1:
+        raise SeedError("--hashing-threads (or PF_HASHING_THREADS) must be at least 1")
+    return flag
+
+
+def build_torrent(src, save_dir, name, trackers, blocks=None, threads=1):
     """Stage src's files under save_dir/name, hash them and make the torrent. Returns (paths, sha256s, torrent, v1, v2).
-    blocks: a proofs.BlockHashes to keep the block hashes in, or None."""
+    blocks: a proofs.BlockHashes to keep the block hashes in, or None. threads: as for hybrid.build()."""
     print(f"==> Selecting files in {src}")
     paths, skipped = package.stage(src, save_dir / name)
     for p in skipped:
@@ -52,5 +70,5 @@ def build_torrent(src, save_dir, name, trackers, blocks=None):
     print(f"    {len(paths)} files included, {len(skipped)} skipped")
     print("==> Hashing and creating the torrent")
     sums = {}  # SHA-256 of each file, filled by the same read that hashes the pieces
-    data, v1, v2 = hybrid.build(save_dir / name, trackers, sums=sums, blocks=blocks, paths=paths)
+    data, v1, v2 = hybrid.build(save_dir / name, trackers, sums=sums, blocks=blocks, paths=paths, threads=threads)
     return paths, sums, data, v1, v2

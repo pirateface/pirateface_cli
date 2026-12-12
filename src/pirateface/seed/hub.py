@@ -8,6 +8,8 @@ from pirateface._internal.http import SAME_HOST_AUTH
 from pirateface._internal.http import request_json as _http_request_json
 from pirateface._internal.http import user_agent as _user_agent
 
+HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
+
 
 def headers():
     """Headers for a request to Hugging Face: pf's User-Agent, and HF_TOKEN as a bearer token when set."""
@@ -30,7 +32,7 @@ def model(repo, revision):
     Plain HTTP on purpose: huggingface_hub would answer from Pirate Face for repos only it has.
     blobs=true lists LFS hashes even for gated repos."""
     rev = urllib.parse.quote(revision or "main", safe="")
-    data = _get(f"https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true")
+    data = _get(f"{HF}/api/models/{repo}/revision/{rev}?blobs=true")
     files = {
         s["rfilename"]: (s["lfs"]["sha256"], True) if s.get("lfs") else (s.get("blobId"), False)
         for s in data.get("siblings") or []

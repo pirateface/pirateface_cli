@@ -1,0 +1,90 @@
+"""Downloading a plan's files: the download path's selective-file machinery, aimed at the fleet
+directory. Each model's torrent is added to the shared libtorrent session with the session's save path
+pointed at the fleet directory, only the plan's selected files are prioritised, and the handle stays
+open so the session seeds what was downloaded."""
+
+import re
+
+import libtorrent as lt
+
+from pirateface import config, ui
+from pirateface.client import alerts
+from pirateface.client.files import Unsafe, _file_index, files_in
+from pirateface.client.torrent.helpers import _pieces_for, _wait_until
+from pirateface.client.torrent.session import _get_session
+from pirateface.magnet import _wait_download
+
+_V1 = re.compile(r"[0-9a-f]{40}")
+_V2 = re.compile(r"[0-9a-f]{64}")
+
+
+class FetchError(Exception):
+    """One model's files could not be fetched this cycle: a bad infohash, no peer sent the file list in
+    time, a torrent errored, or the swarm stalled. Nothing held is deleted; the plan is asked again."""
+
+
+def _magnet(infohash):
+    if _V1.fullmatch(infohash):
+        return f"magnet:?xt=urn:btih:{infohash}"
+    if _V2.fullmatch(infohash):
+        return f"magnet:?xt=urn:btmh:1220{infohash}"
+    raise FetchError(f"{infohash} is not a v1 (40-hex) or v2 (64-hex) infohash")
+
+
+def fetch_model(model, files, fleet_dir, handles):
+    """Download the model's selected files into the fleet directory; the shared session seeds them from
+    there. `handles` maps infohash to the open handle, so several models on one swarm share it. Returns
+    (the torrent's folder name under the fleet directory, the files placed). Raises FetchError when this
+    cycle cannot get every byte; files already on disk from an earlier attempt are re-checked by
+    libtorrent, not rewritten, and a mid-download failure carries the files that did arrive."""
+    h = handles.get(model.infohash)
+    if h is None:
+        atp = lt.parse_magnet_uri(_magnet(model.infohash))
+        atp.save_path = str(fleet_dir)
+        atp.flags |= lt.torrent_flags.default_dont_download
+        h = _get_session().add_torrent(atp)
+        handles[model.infohash] = h
+
+        def _no_metadata():
+            _get_session().remove_torrent(h)
+            handles.pop(model.infohash, None)
+            raise FetchError(f"{model.repo_id}: no peer sent the file list in time")
+
+        _wait_until(lambda: h.status().has_metadata, config.METADATA_TIMEOUT, _no_metadata, sleep=0.2)
+        try:
+            files_in(lt.bdecode(h.torrent_file().info_section()))  # the refusal every download path shares
+        except Unsafe as e:
+            _get_session().remove_torrent(h)
+            handles.pop(model.infohash, None)
+            raise FetchError(f"{model.repo_id}: {e}") from e
+    ti = h.torrent_file()
+    pairs = []
+    for file in files:
+        i = _file_index(ti, file.path)
+        if i is None:
+            print(f"[pirateface] fleet: {model.repo_id} has no file {file.path} in its torrent; skipped")
+            continue
+        pairs.append((file, i))
+    if not pairs:
+        raise FetchError(f"{model.repo_id}: none of the plan's files are in its torrent")
+    indices = [i for _, i in pairs]
+    wanted = [0] * ti.num_files()
+    for i in indices:
+        wanted[i] = 4
+    h.prioritize_files(wanted)
+    h.prioritize_pieces(_pieces_for(ti, indices))
+    total = sum(ti.files().file_size(i) for i in indices)
+    ui.banner(model.repo_id, len(indices), total, "the fleet plan")
+    try:
+        _wait_download(h, ti, indices, total)
+    except (RuntimeError, TimeoutError) as e:
+        # A stall or an error mid-download: whatever is already whole stays on disk and is recorded, so
+        # the next attempt re-checks it instead of starting over.
+        progress = h.file_progress(lt.torrent_handle.piece_granularity)
+        placed = tuple(file for file, i in pairs if progress[i] >= ti.files().file_size(i))
+        error = FetchError(f"{model.repo_id}: {e}; {len(placed)} of {len(pairs)} files are on disk")
+        error.torrent_name = ti.name()
+        error.placed = placed
+        raise error from e
+    alerts.flush_to_disk(h)
+    return ti.name(), tuple(file for file, _ in pairs)

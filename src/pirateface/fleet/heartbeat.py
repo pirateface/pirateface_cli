@@ -1,4 +1,4 @@
-"""The Smart Seeding heartbeat: POST /api/fleet/heartbeat while `pf smart-seed` runs, telling the node what it holds. It beats on start, after every plan rotation, and every five minutes. Failures are silent by design:
+"""The Smart Seeding heartbeat: POST /api/smart-seed/heartbeat while `pf smart-seed` runs, telling the node what it holds. It beats on start, after every plan rotation, and every five minutes. Failures are silent by design:
 the beat informs the node -- it never delays, blocks, or stops seeding."""
 
 import contextlib
@@ -42,7 +42,7 @@ def payload(budget_bytes, entries):
 
 
 def send(budget_bytes, entries):
-    """One beat to POST /api/fleet/heartbeat, carrying the account key when one is saved. Never raises: an
+    """One beat to POST /api/smart-seed/heartbeat, carrying the account key when one is saved. Never raises: an
     unreachable site, a refused request, or a malformed body is an outage of the beat, not of the node."""
     with contextlib.suppress(Exception):
         headers = {"Content-Type": "application/json"}
@@ -50,7 +50,7 @@ def send(budget_bytes, entries):
         if key:
             headers["Authorization"] = f"Bearer {key}"
         body = json.dumps(payload(budget_bytes, entries)).encode()
-        with request(f"{API}/api/fleet/heartbeat", TIMEOUT, method="POST", headers=headers, data=body) as answer:
+        with request(f"{API}/api/smart-seed/heartbeat", TIMEOUT, method="POST", headers=headers, data=body) as answer:
             answer.read()
 
 

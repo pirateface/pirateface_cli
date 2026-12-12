@@ -1,4 +1,4 @@
-"""The Smart Seeding plan: GET /api/fleet/plan, parsed into typed records. The endpoint answers which individual
+"""The Smart Seeding plan: GET /api/smart-seed/plan, parsed into typed records. The endpoint answers which individual
 files the network needs most inside the pledged budget, and which held files it may evict."""
 
 import json
@@ -88,14 +88,14 @@ def fetch(budget_bytes, holding):
     params = {"budget_bytes": budget_bytes}
     if holding:
         params["holding"] = ",".join(holding)
-    url = f"{API}/api/fleet/plan?" + urllib.parse.urlencode(params)
+    url = f"{API}/api/smart-seed/plan?" + urllib.parse.urlencode(params)
     try:
         with request(url, 30) as answer:
             body = json.loads(answer.read())
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise Unavailable(
-                "the server does not offer a Smart Seeding plan yet: GET /api/fleet/plan is not deployed"
+                "the server does not offer a Smart Seeding plan yet: GET /api/smart-seed/plan is not deployed"
             ) from e
         if e.code >= 500:
             raise Unavailable(f"the server answered {e.code} to the Smart Seeding plan request") from e

@@ -3,6 +3,7 @@
 import hashlib
 import http.client
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -27,12 +28,15 @@ class RateLimiter:
         self._bytes_per_second = bytes_per_second
         self._started = None
         self._bytes_read = 0
+        self._lock = threading.Lock()
 
     def wait(self, count):
-        if self._started is None:
-            self._started = time.monotonic()
-        self._bytes_read += count
-        deadline = self._started + self._bytes_read / self._bytes_per_second
+        # Reserve a slot in the shared byte budget, then sleep outside the lock.
+        with self._lock:
+            if self._started is None:
+                self._started = time.monotonic()
+            self._bytes_read += count
+            deadline = self._started + self._bytes_read / self._bytes_per_second
         delay = deadline - time.monotonic()
         if delay > 0:
             time.sleep(delay)

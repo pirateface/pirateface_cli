@@ -1,5 +1,6 @@
 """Builds one job's hybrid torrent by streaming its files, and checks the result against the job."""
 
+import threading
 import time
 
 from pirateface import ui
@@ -70,14 +71,19 @@ def _verify(files, sums, revision):
     return [{"path": f["path"], "sha256": sums[f["path"]][0]} for f in files]
 
 
-def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *, saved=None, lease=None):
+def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *, saved=None, lease=None, threads=1):
     """Stream a job with piece checkpoints or file-boundary checkpoints."""
     repo, revision = job["repoId"], job["revision"]
     files = checkpoint.sorted_files(job["files"])
     total = sum(f["size"] for f in files)
     plen, have_proofs = hybrid.piece_length(total), blocks is not None
     done, partial = _saved_progress(saved, job, name, plen, have_proofs)
-    piece_checkpoints = _piece_checkpoints()
+    if threads > 1 and partial:
+        print("    Resuming a partial file with one thread for this job.")
+        threads = 1
+    if threads > 1:
+        print(f"    Hashing up to {threads} files at once with file-boundary checkpoints.")
+    piece_checkpoints = threads == 1 and _piece_checkpoints()
     if partial and not piece_checkpoints:
         print("    Discarding unfinished piece progress; the interrupted file will be read again.")
         partial = None
@@ -87,10 +93,13 @@ def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *,
     progress = ui.work_progress(total)
     rate_limiter = source.RateLimiter(max_download_rate) if max_download_rate is not None else None
     sums = {f["path"]: (f["sha256"], f["size"]) for f in done}
+    # All streams contribute to the same lease heartbeat and progress bar.
+    progress_lock = threading.Lock()
 
     def on_read(n):
-        lease.note(n)
-        progress.update(n)
+        with progress_lock:
+            lease.note(n)
+            progress.update(n)
 
     def on_reuse(n):
         lease.note(n)
@@ -158,6 +167,7 @@ def build(job, key, trackers, name=None, blocks=None, max_download_rate=None, *,
             on_file=on_file,
             partial=partial,
             on_piece=on_piece if piece_checkpoints else None,
+            threads=threads,
         )
     finally:
         # The lease is stopped by the caller (the job loop) once proofs.answer() has run, so the

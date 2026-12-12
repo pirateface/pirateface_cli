@@ -42,6 +42,7 @@ class RateLimiter:
         self._lock = threading.Lock()
 
     def wait(self, count):
+        # Reserve a slot in the shared byte budget, then sleep outside the lock.
         with self._lock:
             if self._started is None:
                 self._started = time.monotonic()

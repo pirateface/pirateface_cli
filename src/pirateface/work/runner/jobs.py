@@ -18,7 +18,17 @@ def _release(key, job):
     site.release(key, job["leaseId"])
 
 
-def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=None, connections=source.CONNECTIONS):
+def _process_job(
+    job,
+    key,
+    trackers,
+    name,
+    max_bytes=None,
+    max_download_rate=None,
+    connections=source.CONNECTIONS,
+    *,
+    threads=1,
+):
     total = _job_size(job, max_bytes)
     ui.aligned(
         [
@@ -47,6 +57,7 @@ def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=Non
                         connections,
                         saved=saved_checkpoint,
                         lease=lease,
+                        threads=threads,
                     )
                     user.torrent_size_or_fail(data)
                     block_proofs = proofs.answer(key, data, blocks)
@@ -118,7 +129,9 @@ def _process_job(job, key, trackers, name, max_bytes=None, max_download_rate=Non
     return False
 
 
-def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None, connections=source.CONNECTIONS):
+def _work_once(
+    key, trackers, name, max_bytes=None, max_download_rate=None, connections=source.CONNECTIONS, *, threads=1
+):
     """Take one new job. Returns None if none was queued, else True if listed, False if refused."""
     status, job = site.lease(key, name, max_bytes)
     if status == 204:
@@ -131,7 +144,9 @@ def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None, conn
             raise user.SeedError(str(error)) from error
         if saved and saved.get("leaseId") == lease_id:
             print(f"Resuming saved lease for {saved['job'].get('repoId', 'model')}.")
-            resumed = _resume_once(key, trackers, name, saved, max_bytes, max_download_rate, connections)
+            resumed = _resume_once(
+                key, trackers, name, saved, max_bytes, max_download_rate, connections, threads=threads
+            )
             if resumed is None:
                 # The saved lease expired between the 409 and renew. Let the main loop pause and ask for the next
                 # job; retrying at once would spin.
@@ -145,10 +160,12 @@ def _work_once(key, trackers, name, max_bytes=None, max_download_rate=None, conn
         raise WorkUnreachable(f"lease refused ({status}): {_said(job, 'request failed')}")
     if status != 200:
         raise user.SeedError(f"lease refused ({status}): {(job or {}).get('error', 'request failed')}")
-    return _process_job(job, key, trackers, name, max_bytes, max_download_rate, connections)
+    return _process_job(job, key, trackers, name, max_bytes, max_download_rate, connections, threads=threads)
 
 
-def _resume_once(key, trackers, name, saved, max_bytes=None, max_download_rate=None, connections=source.CONNECTIONS):
+def _resume_once(
+    key, trackers, name, saved, max_bytes=None, max_download_rate=None, connections=source.CONNECTIONS, *, threads=1
+):
     """Renew and process the saved job. Returns None if the saved lease expired."""
     try:
         _job_size(saved["job"], max_bytes)
@@ -166,4 +183,4 @@ def _resume_once(key, trackers, name, saved, max_bytes=None, max_download_rate=N
     if status != 200:
         raise user.SeedError(f"could not resume lease ({status}): {_said(answer, 'request failed')}")
     print(f"Resuming {saved['job'].get('repoId', 'saved job')}.")
-    return _process_job(saved["job"], key, trackers, name, max_bytes, max_download_rate, connections)
+    return _process_job(saved["job"], key, trackers, name, max_bytes, max_download_rate, connections, threads=threads)

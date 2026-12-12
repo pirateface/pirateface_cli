@@ -65,8 +65,8 @@ def _consent():
     print(f"""
 ==> pf work: you build the torrent for one queued model at a time. Its files are streamed from
     Hugging Face through memory; no model bytes are written to disk. Their hashes and progress are saved
-    in a private checkpoint so an interrupted run can resume. If resumable hashing is unavailable, progress
-    is saved at file boundaries instead of piece boundaries. Checkpoints have no size limit.
+    in a private checkpoint so an interrupted run can resume. Parallel jobs and jobs without resumable
+    hashing save progress at file boundaries. Checkpoints have no size limit.
     Block proofs may also use a temporary file. The torrent is listed on Pirate Face under your
     account. Verified work earns points: see {API}/how-it-works.
     Terms: {API}/terms#model-torrent-submissions""")
@@ -105,7 +105,14 @@ def _step(args, loop, key, trackers, max_bytes, max_download_rate):
     try:
         if loop.pending:
             listed = _resume_once(
-                key, trackers, args.name, loop.pending, max_bytes, max_download_rate, args.connections
+                key,
+                trackers,
+                args.name,
+                loop.pending,
+                max_bytes,
+                max_download_rate,
+                args.connections,
+                threads=args.hashing_threads,
             )
             if listed is None:
                 # The site answered, so the site is not unreachable: this saved lease cannot be kept
@@ -113,7 +120,9 @@ def _step(args, loop, key, trackers, max_bytes, max_download_rate):
                 return Outcome(NextAction.RETRY, LoopState(None, backoff.reset()))
             loop = LoopState(None, backoff)
         else:
-            listed = _work_once(key, trackers, args.name, max_bytes, max_download_rate, args.connections)
+            listed = _work_once(
+                key, trackers, args.name, max_bytes, max_download_rate, args.connections, threads=args.hashing_threads
+            )
     except LeaseHeld as e:
         if args.once:
             sys.exit(f"error: {e}")

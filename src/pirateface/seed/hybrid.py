@@ -17,8 +17,9 @@ Layout rules libtorrent follows, and so this does:
 
 import hashlib
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 BLOCK = 16384
 ZERO = bytes(32)
@@ -199,7 +200,7 @@ def _file_v2(size, leaves, piece_roots, per_piece, plen, piece_pad):
     return b"", b""
 
 
-def _hash_file_parallel(opener, *, per_piece, plen, piece_pad, padded, keep_sums, keep_blocks):
+def _hash_file_parallel(opener, *, per_piece, plen, piece_pad, padded, keep_sums, keep_blocks, stop):
     """Hash one file with no shared state, so files can be hashed concurrently: streams its BLOCK reads the
     way _hash_file() does, into per-file v1 piece hashes, an optional whole-file SHA-256 and an optional
     file of block hashes (a TemporaryFile the caller consumes and closes, or this function on error).
@@ -216,6 +217,8 @@ def _hash_file_parallel(opener, *, per_piece, plen, piece_pad, padded, keep_sums
     try:
         with opener() as f:
             while block := f.read(BLOCK):
+                if stop.is_set():
+                    raise CancelledError
                 size += len(block)
                 v1.add(block)
                 if whole:
@@ -363,7 +366,11 @@ def _build_parallel(name, sources, trackers, plen, sums, blocks, done, on_file, 
         (index, opener) for index, (parts, opener) in enumerate(sources) if not (done and "/".join(parts) in done)
     ]
 
+    stop = Event()
+
     def hash_one(opener):
+        if stop.is_set():
+            raise CancelledError
         return _hash_file_parallel(
             opener,
             per_piece=per_piece,
@@ -372,9 +379,10 @@ def _build_parallel(name, sources, trackers, plen, sums, blocks, done, on_file, 
             padded=padded,
             keep_sums=sums is not None,
             keep_blocks=blocks is not None,
+            stop=stop,
         )
 
-    results = {}  # source index -> (size, root, layer, v1 piece hashes, whole-file hex or None)
+    results = {}  # source index -> (size, root, layer, v1 piece hashes)
     outstanding = []  # (source index, future) not drained yet, in torrent order
     remaining = iter(pending)
     pool = ThreadPoolExecutor(max_workers=threads)
@@ -386,20 +394,29 @@ def _build_parallel(name, sources, trackers, plen, sums, blocks, done, on_file, 
             index, future = outstanding[0]
             size, root, layer, file_pieces, whole_hex, block_file = future.result()
             outstanding.pop(0)
+            path = "/".join(sources[index][0])
             if block_file is not None:
                 try:
                     if blocks is not None:
-                        blocks.begin("/".join(sources[index][0]))
+                        blocks.begin(path)
                         block_file.seek(0)
                         while digest := block_file.read(32):
                             blocks.add(digest)
                 finally:
                     block_file.close()
-            results[index] = (size, root, layer, file_pieces, whole_hex)
+            # Commit each contiguous prefix as soon as its proof hashes are in order.
+            # Waiting until the final encoding pass loses all progress on interruption.
+            results[index] = (size, root, layer, file_pieces)
+            if sums is not None:
+                sums[path] = whole_hex
+            if on_file:
+                on_file(path, results[index])
             nxt = next(remaining, None)
             if nxt is not None:
                 outstanding.append((nxt[0], pool.submit(hash_one, nxt[1])))
     finally:
+        # Cancelling queued futures alone leaves running downloads reading entire shards.
+        stop.set()
         pool.shutdown(wait=True, cancel_futures=True)
 
         def close_result(future):
@@ -419,11 +436,7 @@ def _build_parallel(name, sources, trackers, plen, sums, blocks, done, on_file, 
         if done and path in done:
             size, root, layer, file_pieces = done[path]
         else:
-            size, root, layer, file_pieces, whole_hex = results[index]
-            if sums is not None:
-                sums[path] = whole_hex
-            if on_file:
-                on_file(path, (size, root, layer, file_pieces))
+            size, root, layer, file_pieces = results[index]
         piece_chunks.append(file_pieces)
         pad_index = _file_entries(files, tree, layers, parts, size, root, layer, plen, pad_index, padded)
     return _encode(name, trackers, plen, tree, files, layers, b"".join(piece_chunks))

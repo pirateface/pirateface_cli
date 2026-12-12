@@ -22,11 +22,18 @@ Anything that downloads through HF (transformers, diffusers, `hf download`) now 
 
 ```sh
 pf download org/model      # download into the Hugging Face cache (--local-dir DIR for a folder)
-pf download magnet|infohash  # raw magnet/infohash: DHT only, no Pirate Face tracker or fallback
+pf download magnet|infohash  # raw target: the magnet's own trackers and web seeds (bare infohash: DHT only)
 pf download org/model --file config.json  # one file only, repeatable (--no-upload, --no-dht, --max-download-rate 20)
-pf seed org/model [FOLDER] # seed a model, submitting it first if Pirate Face doesn't list it
-pf seed magnet|infohash FOLDER # raw magnet/infohash: DHT only, FOLDER required, no submit
-pf submit --repo org/model FOLDER  # package and submit a folder (--dry-run to preview)
+pf seed org/model [FOLDER] # seed a model, submitting it after seeding if Pirate Face doesn't list it
+pf seed magnet|infohash FOLDER # raw target: magnet trackers/web seeds / bare infohash DHT only; FOLDER required, no submit
+pf seed --hf-cache          # every complete model in the Hugging Face cache, asking per model
+pf seed --from-cache        # seed already-listed torrents from cached files (qBittorrent)
+pf seed --comfyui DIR       # also hash ComfyUI weight files, matched by content hash (implies --from-cache)
+pf seed --upgrade [repo]    # relist v1 torrents as hybrid v1+v2 (per-file swarms); or switch to replacements
+pf seed --update-trackers   # add your seeding tracker to torrents already seeding
+pf seed --per-file          # one swarm per shared file (1 MiB+), on by default (--no-per-file to turn off)
+pf smart-seed --budget 200G # download and seed the most-needed model files, in a dedicated folder
+pf submit --repo org/model FOLDER  # package and submit a folder (--dry-run to preview; still writes the output folder)
 pf work                    # build torrents for queued model requests, streamed from Hugging Face
 pf restore PATH            # upload .torrent files to fix a listing whose magnet stalls
 pf index [--sync]          # the cached magnet index: what it holds, and mirror the newest build
@@ -54,7 +61,7 @@ pf index --add    # add every magnet in the index to qBittorrent, your seeding t
 
 ## Keeping a model findable
 
-`pf keep` stores a pointer from a repo id to a torrent on the BitTorrent DHT (BEP 44), under a key anyone can derive from the id. When a model leaves Hugging Face and is no longer listed, whoever still holds a copy can publish its magnet, and anyone who knows the repo id can find it. No server is involved.
+`pf keep` stores a pointer from a repo id to a torrent on the BitTorrent DHT (BEP 44), under a key anyone can derive from the id. When a model leaves Hugging Face and is no longer listed, whoever still holds a copy can publish its magnet, and anyone who knows the repo id can find it. The pointer itself is DHT-only; `resolve` also asks Pirate Face first for the witness record it holds for the id.
 
 ```sh
 pf keep publish FILE.torrent --repo org/model   # add it to the pointer, refresh every 30 min until Ctrl-C
@@ -72,13 +79,23 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 | `QBT_URL`, `QBT_USER`, `QBT_PASS` | qBittorrent Web UI (default `http://localhost:8080`) |
 | `OLLAMA_MODELS` | Ollama model store root (default: the detected Ollama model directory) |
 | `TR_HOST`, `TR_AUTH` | Transmission RPC (default `localhost:9091`), `user:pass` |
-| `HF_TOKEN` | For gated repos |
+| `HF_TOKEN` | For gated repos; read from the environment only, not from a saved Hugging Face login |
 | `PF_DISABLE` | Set to `1` to turn the download hook off |
 | `PF_HF_FIRST` | `1` = download from Hugging Face first, swarm only when it fails |
 | `PF_NO_BLOCK_PROOFS` | `1` = `pf work`, `submit` and `seed` submit without block proofs (default: they prove random 16 KiB blocks against the torrent's v2 hashes) |
 | `PF_LISTEN` | libtorrent listen interfaces (default `0.0.0.0:0,[::]:0`) |
+| `PF_CACHE` | cache directory (default `~/.cache/pirateface`); index shards live here |
+| `PIRATEFACE_SEEDS` | folder for seeded models and links (default `~/pirateface-seeds`) |
+| `PF_API` | site API base (default `https://pirateface.co`) |
+| `PF_API_BASE` | trust lookup base for `pf origin` (falls back to `PF_API`) |
+| `PF_NO_RESCUE` | `1` = don't send the rescue request for a missing model |
+| `PF_DEBUG` | `1` = verbose libtorrent alerts and debug output |
+| `PF_HASHING_THREADS` | files hashed in parallel while building a torrent (1-256; `--hashing-threads` overrides) |
+| `PF_METADATA_TIMEOUT` | seconds to wait for a torrent's file list (default 30) |
+| `PF_STALL_TIMEOUT` | seconds of no progress before a download gives up (default 60) |
+| `PF_ONLY_STALL_TIMEOUT` | the stall budget when the swarm is the only path (default 600) |
 
-Downloads use libtorrent's defaults: listen on `0.0.0.0:0,[::]:0` (change via `PF_LISTEN`), UPnP and NAT-PMP port mapping, DHT and LSD peer discovery, and uncapped upload while downloading.
+Downloads use libtorrent's defaults: listen on `0.0.0.0:0,[::]:0` (change via `PF_LISTEN`), DHT and LSD peer discovery, and uncapped upload while downloading. UPnP and NAT-PMP port mapping are disabled, and no port is opened for a downloading client.
 
 ## Development
 

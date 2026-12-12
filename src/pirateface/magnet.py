@@ -1,8 +1,8 @@
-"""Raw magnet/infohash targets: DHT-only, no site.
+"""Raw magnet/infohash targets: no site, no Pirate Face trackers or index.
 
 A magnet or a bare infohash never calls the site API, the rescue request, the cached index or Hugging Face.
-The torrent is added to the shared libtorrent session (DHT is on by libtorrent's defaults), metadata is
-waited for, the unsafe-path refusal is the same as the site path's, then every file is downloaded.
+A magnet is added to the shared libtorrent session and its trackers and web seeds run alongside the DHT; a bare infohash uses the DHT only.
+Metadata is waited for, the unsafe-path refusal is the same as the site path's, then every file is downloaded.
 """
 
 import contextlib
@@ -151,4 +151,4 @@ def seed(magnet, folder):
         f"==> {infohash} added to qBittorrent with the files in {folder}. "
         "qBittorrent fetches the file list over the DHT, checks the files, then seeds."
     )
-    print("    a magnet or infohash is seeded over the DHT only; the Pirate Face tracker adds no peers here.")
+    print("    a bare infohash is seeded over the DHT only; a magnet also uses its own trackers and web seeds.")

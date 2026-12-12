@@ -152,7 +152,7 @@ def _main():
             "Get a model, seed it, then add the layers the swarm can use.\n"
             "\n"
             "  pf download <repo|magnet>    swarm, then Hugging Face -- or the DHT from a magnet\n"
-            "  pf seed <repo|magnet>        seed the listing, or submit it -- or a magnet, over the DHT only\n"
+            "  pf seed <repo|magnet>        seed the listing, or submit it -- a magnet or infohash, no site\n"
             "  pf seed --update-per-file    per-file swarms for what you already seed\n"
             "  pf seed --upgrade org/model  v1 only becomes hybrid v1+v2\n"
             "  pf work --once               one queued model, from Hugging Face\n"
@@ -172,8 +172,9 @@ def _main():
     d = sub.add_parser(
         "download",
         help="get a model into the Hugging Face cache",
-        description="A magnet or infohash is fetched over the DHT from peers only: no Pirate Face tracker, index or "
-        "Hugging Face fallback, and the files are not checked against any listing.",
+        description="A magnet or infohash is fetched with no Pirate Face tracker or index: no fallback, and the files are "
+        "not checked against any listing. A magnet also uses its own trackers and web seeds; a bare infohash is over "
+        "the DHT only.",
     )
     d.add_argument("repo_id", help="a repo id, or a magnet:? URI or bare infohash (40-hex v1, 64-hex v2)")
     d.add_argument("--revision")
@@ -223,9 +224,10 @@ def _main():
         description="Seeds the model if Pirate Face lists it. Otherwise builds the torrent, checks it against "
         "Hugging Face, adds it to your torrent client and submits it. Files are only read, never changed or uploaded.\n"
         "\n"
-        "A magnet or infohash is seeded over the DHT only; the Pirate Face tracker only serves listed models, so it adds "
-        "no peers and this does not count toward your contribution. Its FOLDER is the folder that holds the torrent's "
-        "top folder, as --local-dir is for download, and qBittorrent writes any missing pieces.",
+        "A bare infohash is seeded over the DHT only; a magnet also uses its own trackers and web seeds. The Pirate "
+        "Face tracker only serves listed models, so it adds no peers and this does not count toward your contribution. "
+        "Its FOLDER is the folder that holds the torrent's top folder, as --local-dir is for download, and qBittorrent "
+        "writes any missing pieces.",
     )
     model = s.add_argument_group("model")
     model.add_argument("repo_id", nargs="?", help="Hugging Face id, author/model, or a magnet:? URI or infohash")
@@ -310,7 +312,11 @@ def _main():
     u.add_argument("--direct", action="store_true", help="your own model, not on Hugging Face: no Hugging Face check")
     u.add_argument("--license", help="license id from pirateface.co/api/licenses (direct listings, or none on HF)")
     u.add_argument("--web-seed", help="direct listings: https base URL serving BASE/NAME/PATH (BEP 19)")
-    u.add_argument("--dry-run", action="store_true", help="build and print everything; add nothing, submit nothing")
+    u.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="build and print everything; writes the output folder, but adds nothing to your torrent client or submits nothing",
+    )
     u.add_argument("-y", "--yes", action="store_true", help="skip every prompt; only on the user's explicit OK")
     w = sub.add_parser(
         "work",

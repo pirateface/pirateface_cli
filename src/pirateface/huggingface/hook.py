@@ -200,6 +200,7 @@ def _place_checked(src, dest, etag, torrent_checked=False):
                 out.write(chunk)
         if h is not None and h.hexdigest() != etag:
             return False
+        tmp.chmod(0o644)  # the temp file is created owner-only; the cache must be readable by other users
         tmp.replace(dest)
         return True
     finally:

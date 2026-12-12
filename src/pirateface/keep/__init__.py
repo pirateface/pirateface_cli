@@ -2,7 +2,8 @@
 
 The key is derived from the repo id, so anyone who knows the id can read the pointer, and anyone can write it.
 The pointer only says where to look: the torrent client checks every piece against the infohash it names.
-No server is involved, and nothing is added to qBittorrent or downloaded.
+The pointer is DHT-only: nothing is added to qBittorrent or downloaded. `resolve` asks Pirate Face first for the
+witness record it holds for the id; `publish` does not.
 
 Modules: key (repo id to BEP 44 key), ed25519 (public key), record (the stored value and its merge),
 publish, resolve.

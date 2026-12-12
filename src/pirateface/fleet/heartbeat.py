@@ -46,37 +46,52 @@ def _active_infohashes(entries):
     return active
 
 
-def payload(budget_bytes, entries):
+def payload(budget_bytes, entries, rates=None, download_bps=0):
     """One beat's JSON body: what the node pledged, how many files it holds, which file roots and which
-    torrents are active."""
+    torrents are active, plus the live transfer rates when a rates snapshot was passed (defaults to 0 / []
+    when nothing is live yet, e.g. the startup beat). rates maps (infohash, path) to (upload_bps, download_bps).
+    """
+    rates = rates or {}
+    file_rates = []
+    for entry in entries:
+        root = str(entry.file_root or entry.infohash).strip().lower()
+        if not _HEX40_OR_64.fullmatch(root):
+            continue
+        up, down = rates.get((entry.infohash, entry.path), (0, 0))
+        file_rates.append({"file_root": root, "upload_bps": int(up), "download_bps": int(down)})
     return {
         "pledged_bytes": int(budget_bytes),
         "active_file_count": len(entries),
         "active_infohashes": _active_infohashes(entries),
         "active_file_roots": _active_file_roots(entries),
+        "download_bps": int(download_bps or 0),
+        "file_rates": file_rates,
     }
 
 
-def send(budget_bytes, entries):
-    """One beat to POST /api/smart-seed/heartbeat, carrying the account key when one is saved. Never raises: an
-    unreachable site, a refused request, or a malformed body is an outage of the beat, not of the node."""
+def send(budget_bytes, entries, live=None):
+    """One beat to POST /api/smart-seed/heartbeat, carrying the account key when one is saved. `live` is a
+    callable entries -> (rates, download_bps); the startup beat passes nothing, so it reports 0 / [].
+    Never raises: an unreachable site, a refused request, or a malformed body is an outage of the beat,
+    not of the node."""
     with contextlib.suppress(Exception):
+        rates, download_bps = live(entries) if live is not None else ({}, 0)
         headers = {"Content-Type": "application/json"}
         key = read_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        body = json.dumps(payload(budget_bytes, entries)).encode()
+        body = json.dumps(payload(budget_bytes, entries, rates, download_bps)).encode()
         with request(f"{API}/api/smart-seed/heartbeat", TIMEOUT, method="POST", headers=headers, data=body) as answer:
             answer.read()
 
 
-def start(budget_bytes, held):
+def start(budget_bytes, held, live=None):
     """The background beat: one every HEARTBEAT_SECONDS for as long as the process runs. A daemon thread --
     startup never waits on it, and seeding never does either."""
-    threading.Thread(target=_tick, args=(budget_bytes, held), daemon=True).start()
+    threading.Thread(target=_tick, args=(budget_bytes, held, live), daemon=True).start()
 
 
-def _tick(budget_bytes, held):
+def _tick(budget_bytes, held, live=None):
     while True:
         time.sleep(HEARTBEAT_SECONDS)
-        send(budget_bytes, held.entries)
+        send(budget_bytes, held.entries, live)

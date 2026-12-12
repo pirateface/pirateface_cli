@@ -18,6 +18,21 @@ MAX_ACTIVE_INFOHASHES = 500  # the most active Smart Seeding torrents one beat r
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 
 
+def _active_file_roots(entries):
+    """The held files' file roots for the beat: deduplicated, lowercased, only well-formed 40-character
+    v1 file roots, at most MAX_ACTIVE_INFOHASHES of them. Falls back to the infohash, as held_roots() does,
+    when an entry carried no file root."""
+    roots, seen = [], set()
+    for entry in entries:
+        root = str(entry.file_root or entry.infohash).strip().lower()
+        if _HEX40.fullmatch(root) and root not in seen:
+            seen.add(root)
+            roots.append(root)
+            if len(roots) == MAX_ACTIVE_INFOHASHES:
+                break
+    return roots
+
+
 def _active_infohashes(entries):
     """The held torrents' infohashes for the beat: deduplicated, lowercased, only well-formed 40-character
     v1 infohashes, at most MAX_ACTIVE_INFOHASHES of them."""
@@ -33,11 +48,13 @@ def _active_infohashes(entries):
 
 
 def payload(budget_bytes, entries):
-    """One beat's JSON body: what the node pledged, how many files it holds, which torrents are active."""
+    """One beat's JSON body: what the node pledged, how many files it holds, which file roots and which
+    torrents are active."""
     return {
         "pledged_bytes": int(budget_bytes),
         "active_file_count": len(entries),
         "active_infohashes": _active_infohashes(entries),
+        "active_file_roots": _active_file_roots(entries),
     }
 
 

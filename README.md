@@ -28,6 +28,7 @@ pf seed org/model [FOLDER] # seed a model, submitting it first if Pirate Face do
 pf seed magnet|infohash FOLDER # raw magnet/infohash: DHT only, FOLDER required, no submit
 pf submit --repo org/model FOLDER  # package and submit a folder (--dry-run to preview)
 pf work                    # build torrents for queued model requests, streamed from Hugging Face
+pf work --hashing-threads 3  # stream and hash up to three files of the same model at once
 pf restore PATH            # upload .torrent files to fix a listing whose magnet stalls
 pf index [--sync]          # the cached magnet index: what it holds, and mirror the newest build
 pf find-model FILE         # which listed models hold this file (sha256)
@@ -38,7 +39,11 @@ pf dedupe                  # duplicate Hugging Face cache blobs (--apply to hard
 
 After the first successful `pf download` or magnet seed on a machine, one line asks for a star. Set `PF_NO_STAR_HINT=1` or `PF_QUIET=1` to suppress it.
 
-`pf work` builds torrents for queued model requests, streamed from Hugging Face into memory; no model bytes are saved to disk. Progress is saved in a private checkpoint (completed pieces plus the unfinished piece's SHA-256 state, or file boundaries when the native hasher is unavailable) and an interrupted run resumes it on the next run while the lease is still active; a new lease for the same model revision and files can also reuse it. Completed file checkpoints are retained when the native hasher is unavailable. A checkpoint that does not check out (corrupt, missing block hashes, a different job) is discarded automatically and the job rebuilds from scratch. Piece-boundary checkpoints are saved at most every few seconds. `pf work --clear-progress` discards the saved hashes (keeping the lease), and `--name` keeps concurrent workers' checkpoints apart.
+`pf work` streams queued models from Hugging Face into memory and builds their torrents without saving model bytes to disk. By default it processes one file at a time, saving completed pieces and the unfinished file's SHA-256 state every few seconds. Without the native hasher it saves progress at file boundaries.
+
+Use `pf work --hashing-threads N` (1–256, default 1) to download and hash up to N files of a model concurrently. All streams share one lease and one `--max-download-rate` budget. This helps with sharded models. A single large file still uses one stream. Parallel jobs checkpoint completed files in torrent order. After an interruption, files beyond that saved prefix are read again. If the checkpoint already contains a partial file, the worker finishes that job sequentially to preserve the saved pieces.
+
+An interrupted run resumes its private checkpoint while the lease is active. A new lease for the same revision and files can reuse it. The worker discards an invalid checkpoint and rebuilds from scratch. `pf work --clear-progress` discards the saved hashes while keeping the lease. `--name` keeps concurrent workers' checkpoints apart.
 
 Run `pf <command> --help` for every flag.
 
@@ -72,7 +77,7 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 | `QBT_URL`, `QBT_USER`, `QBT_PASS` | qBittorrent Web UI (default `http://localhost:8080`) |
 | `OLLAMA_MODELS` | Ollama model store root (default: the detected Ollama model directory) |
 | `TR_HOST`, `TR_AUTH` | Transmission RPC (default `localhost:9091`), `user:pass` |
-| `HF_TOKEN` | For gated repos |
+| `HF_TOKEN` | Hugging Face access token. Every `pf work` stream uses it for requests to the configured Hub endpoint. This does not change Pirate Face lease limits. |
 | `PF_DISABLE` | Set to `1` to turn the download hook off |
 | `PF_HF_FIRST` | `1` = download from Hugging Face first, swarm only when it fails |
 | `PF_NO_BLOCK_PROOFS` | `1` = `pf work`, `submit` and `seed` submit without block proofs (default: they prove random 16 KiB blocks against the torrent's v2 hashes) |

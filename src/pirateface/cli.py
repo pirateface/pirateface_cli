@@ -67,7 +67,7 @@ def _fleet_budget(value):
 
 
 def _hashing_threads(value):
-    """--hashing-threads at parse time, so an unusable value stops every pf seed/submit mode before any work."""
+    """Reject an invalid thread count before starting work or acquiring a lease."""
     from pirateface.seed.submit.helpers import MAX_HASHING_THREADS
 
     try:
@@ -320,6 +320,14 @@ def _main():
         "stores hashes and progress so an interrupted run can resume. Loops until stopped (Ctrl-C).",
     )
     w.add_argument("--once", action="store_true", help="take one job and exit")
+    w.add_argument(
+        "--hashing-threads",
+        type=_hashing_threads,
+        default=1,
+        metavar="N",
+        help="stream and hash up to N files concurrently within one lease (1 to 256, default 1). "
+        "Parallel jobs checkpoint at file boundaries and share --max-download-rate.",
+    )
     w.add_argument(
         "--clear-progress",
         action="store_true",

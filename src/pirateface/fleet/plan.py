@@ -1,4 +1,4 @@
-"""The fleet plan: GET /api/fleet/plan, parsed into typed records. The endpoint answers which individual
+"""The Smart Seeding plan: GET /api/fleet/plan, parsed into typed records. The endpoint answers which individual
 files the network needs most inside the pledged budget, and which held files it may evict."""
 
 import json
@@ -43,7 +43,7 @@ class Plan:
 def _number(entry, key):
     value = entry.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise Unavailable(f"the fleet plan's answer is malformed: {key} is missing or not a number")
+        raise Unavailable(f"the Smart Seeding plan's answer is malformed: {key} is missing or not a number")
     return value
 
 
@@ -59,7 +59,7 @@ def _parse_file(entry):
 
 def _parse(body):
     if not isinstance(body, dict):
-        raise Unavailable("the fleet plan's answer is not an object")
+        raise Unavailable("the Smart Seeding plan's answer is not an object")
     try:
         models = tuple(
             PlanModel(
@@ -72,7 +72,7 @@ def _parse(body):
         )
         evict = tuple(str(entry) for entry in body.get("evict") or [])
     except (KeyError, TypeError, ValueError) as e:
-        raise Unavailable(f"the fleet plan's answer is malformed: {e}") from e
+        raise Unavailable(f"the Smart Seeding plan's answer is malformed: {e}") from e
     return Plan(
         budget_bytes=int(_number(body, "budget_bytes")),
         allocated_bytes=int(_number(body, "allocated_bytes")),
@@ -94,10 +94,12 @@ def fetch(budget_bytes, holding):
             body = json.loads(answer.read())
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            raise Unavailable("the server does not offer a fleet plan yet: GET /api/fleet/plan is not deployed") from e
+            raise Unavailable(
+                "the server does not offer a Smart Seeding plan yet: GET /api/fleet/plan is not deployed"
+            ) from e
         if e.code >= 500:
-            raise Unavailable(f"the server answered {e.code} to the fleet plan request") from e
-        raise Unavailable(f"the server refused the fleet plan request (HTTP {e.code})") from e
+            raise Unavailable(f"the server answered {e.code} to the Smart Seeding plan request") from e
+        raise Unavailable(f"the server refused the Smart Seeding plan request (HTTP {e.code})") from e
     except Exception as e:  # no connection, timeout, a body that is not JSON: an outage, not an answer
-        raise Unavailable(f"could not reach the fleet plan: {e}") from e
+        raise Unavailable(f"could not reach the Smart Seeding plan: {e}") from e
     return _parse(body)

@@ -1,6 +1,5 @@
-"""The fleet heartbeat: POST /api/fleet/heartbeat while `pf fleet` runs, telling the fleet what the node
-holds. It beats on start, after every plan rotation, and every five minutes. Failures are silent by design:
-the beat informs the fleet -- it never delays, blocks, or stops seeding."""
+"""The Smart Seeding heartbeat: POST /api/fleet/heartbeat while `pf smart-seed` runs, telling the node what it holds. It beats on start, after every plan rotation, and every five minutes. Failures are silent by design:
+the beat informs the node -- it never delays, blocks, or stops seeding."""
 
 import contextlib
 import json
@@ -12,9 +11,9 @@ from pirateface.client.api import request
 from pirateface.config import API
 from pirateface.seed.user import read_key
 
-HEARTBEAT_SECONDS = 5 * 60  # one beat every five minutes while the fleet runs
+HEARTBEAT_SECONDS = 5 * 60  # one beat every five minutes while Smart Seeding runs
 TIMEOUT = 10  # a beat is fire-and-forget: a slow endpoint is skipped, never waited on
-MAX_ACTIVE_INFOHASHES = 500  # the most active fleet torrents one beat reports
+MAX_ACTIVE_INFOHASHES = 500  # the most active Smart Seeding torrents one beat reports
 
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 
@@ -44,7 +43,7 @@ def payload(budget_bytes, entries):
 
 def send(budget_bytes, entries):
     """One beat to POST /api/fleet/heartbeat, carrying the account key when one is saved. Never raises: an
-    unreachable site, a refused request, or a malformed body is an outage of the beat, not of the fleet."""
+    unreachable site, a refused request, or a malformed body is an outage of the beat, not of the node."""
     with contextlib.suppress(Exception):
         headers = {"Content-Type": "application/json"}
         key = read_key()

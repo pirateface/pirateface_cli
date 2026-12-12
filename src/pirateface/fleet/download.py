@@ -1,6 +1,6 @@
-"""Downloading a plan's files: the download path's selective-file machinery, aimed at the fleet
+"""Downloading a plan's files: the download path's selective-file machinery, aimed at the Smart Seeding
 directory. Each model's torrent is added to the shared libtorrent session with the session's save path
-pointed at the fleet directory, only the plan's selected files are prioritised, and the handle stays
+pointed at the Smart Seeding directory, only the plan's selected files are prioritised, and the handle stays
 open so the session seeds what was downloaded."""
 
 import re
@@ -32,9 +32,9 @@ def _magnet(infohash):
 
 
 def fetch_model(model, files, fleet_dir, handles):
-    """Download the model's selected files into the fleet directory; the shared session seeds them from
+    """Download the model's selected files into the Smart Seeding directory; the shared session seeds them from
     there. `handles` maps infohash to the open handle, so several models on one swarm share it. Returns
-    (the torrent's folder name under the fleet directory, the files placed). Raises FetchError when this
+    (the torrent's folder name under the Smart Seeding directory, the files placed). Raises FetchError when this
     cycle cannot get every byte; files already on disk from an earlier attempt are re-checked by
     libtorrent, not rewritten, and a mid-download failure carries the files that did arrive."""
     h = handles.get(model.infohash)
@@ -62,7 +62,7 @@ def fetch_model(model, files, fleet_dir, handles):
     for file in files:
         i = _file_index(ti, file.path)
         if i is None:
-            print(f"[pirateface] fleet: {model.repo_id} has no file {file.path} in its torrent; skipped")
+            print(f"[pirateface] smart-seed: {model.repo_id} has no file {file.path} in its torrent; skipped")
             continue
         pairs.append((file, i))
     if not pairs:
@@ -74,7 +74,7 @@ def fetch_model(model, files, fleet_dir, handles):
     h.prioritize_files(wanted)
     h.prioritize_pieces(_pieces_for(ti, indices))
     total = sum(ti.files().file_size(i) for i in indices)
-    ui.banner(model.repo_id, len(indices), total, "the fleet plan")
+    ui.banner(model.repo_id, len(indices), total, "the Smart Seeding plan")
     try:
         _wait_download(h, ti, indices, total)
     except (RuntimeError, TimeoutError) as e:

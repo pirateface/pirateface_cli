@@ -207,6 +207,26 @@ def matching_quant(repo, src):
     return kept[0]["quant"] if len(kept) == 1 else tied[0]["quant"]
 
 
+def _recheck_linked(data, save_dir, v1):
+    """Verify the linked files before anything seeds: qBittorrent adds the torrent stopped and rechecks
+    it; the links stay only when the recheck comes up at 100%. Raises SeedError when the linked files
+    cannot be verified, so nothing is written to the user's files."""
+    qbt = next((c for c in clients.running() if isinstance(c, clients.QBittorrent)), None)
+    if qbt is None:
+        raise SeedError(
+            "qBittorrent is not reachable; pf cannot verify the linked files without it, "
+            "so it will not seed them. Start qBittorrent (Web UI on) and rerun, or seed with an empty source."
+        )
+    try:
+        status = qbt.add_paused_and_recheck(data, save_dir, v1)
+    except Exception:
+        raise SeedError(
+            "qBittorrent failed to verify the linked files; the torrent was removed and the links were cleared."
+        ) from None
+    if status != "seeding":
+        raise SeedError("qBittorrent's recheck was below 100%; the torrent was removed and the links were cleared.")
+
+
 def seed_listed(repo, src, key, per_file=False):
     """Seed the torrent Pirate Face already lists, with whatever files src has."""
     try:
@@ -234,6 +254,14 @@ def seed_listed(repo, src, key, per_file=False):
     save_dir = out / "files"
     have = package.link_existing(src, save_dir if single else save_dir / name, paths) if src else 0
     torrent_path = out / f"{name}.torrent"
+    if have:
+        # The linked files must verify 100% before anything seeds, or a mismatched file would be
+        # rewritten through the link. Clear the links and refuse; the .torrent stays unwritten.
+        try:
+            _recheck_linked(data, save_dir, v1)
+        except SeedError:
+            package.clear_links(save_dir if single else save_dir / name)
+            raise
     out.mkdir(parents=True, exist_ok=True)  # link_existing makes it only when there is a file to link
     write_bytes(torrent_path, data)
     rest = "" if have == len(paths) else "; the client downloads the rest"

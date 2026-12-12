@@ -1,36 +1,65 @@
-"""The user's torrent client: Transmission (RPC) or qBittorrent (Web UI).
+"""The user's torrent client: Transmission (RPC), qBittorrent (Web UI), or spill (Unix socket).
 
-The two implementations live in transmission.py and qbittorrent.py; the shared refusal error, tracker
-regexes and the help line in common.py. This module is the facade every caller imports.
+The implementations live in transmission.py, qbittorrent.py and spill.py; the shared refusal error,
+tracker regexes and the help line in common.py. This module is the facade every caller imports.
 """
 
 from pirateface.seed.clients.common import HELP, LoginRefused, is_pirateface
 from pirateface.seed.clients.qbittorrent import QBittorrent
+from pirateface.seed.clients.spill import Spill
 from pirateface.seed.clients.transmission import Transmission
+
+V2_CLIENTS = (QBittorrent, Spill)
 
 __all__ = [
     "HELP",
+    "V2_CLIENTS",
     "LoginRefused",
     "QBittorrent",
+    "Spill",
     "add",
     "is_pirateface",
-    "qbittorrent_unreachable",
     "running",
     "update_trackers",
+    "v2_client",
+    "v2_client_or_fail",
 ]
 
 
-def qbittorrent_unreachable():
-    """The one SeedError for a qBittorrent that did not answer (not running, remote access off). Raised by
-    the two callers that add a torrent; a login refusal keeps its own message, which names the cause."""
+def v2_client():
+    """The first running BitTorrent v2-capable client (qBittorrent or spill), or None."""
+    return next((c for c in running() if isinstance(c, V2_CLIENTS)), None)
+
+
+def _probe(client):
+    """Return (instance, None), (None, LoginRefused), or (None, None) when unreachable."""
+    try:
+        return client(), None
+    except LoginRefused as e:
+        return None, e
+    except Exception:  # not running, or remote access off
+        return None, None
+
+
+def v2_client_or_fail():
+    """Connect to a running BitTorrent v2-capable client (qBittorrent or spill), or raise SeedError."""
     from pirateface.seed import user  # user imports this module
 
-    return user.SeedError(f"qBittorrent is not reachable; configure its Web UI ({HELP})")
+    refusal = None
+    for cls in V2_CLIENTS:
+        instance, error = _probe(cls)
+        if instance is not None:
+            return instance
+        if error is not None:
+            refusal = error
+    if refusal is not None:
+        raise user.SeedError(str(refusal)) from refusal
+    raise user.SeedError(f"qBittorrent or spill is not reachable ({HELP})")
 
 
 def running():
     """The clients that answer."""
-    return [c for c in map(_connect, (Transmission, QBittorrent)) if c]
+    return [c for c in map(_connect, (Transmission, QBittorrent, Spill)) if c]
 
 
 def _connect(client):

@@ -18,14 +18,9 @@ BATCH = 100  # magnets per add call, so 32k of them stay a handful of HTTP reque
 
 def run(yes):
     user.YES = yes
-    # Check what the user needs before doing any work: the keyed tracker, then a qBittorrent that answers.
+    # Check what the user needs before doing any work: the keyed tracker, then a v2-capable client that answers.
     mine = user.seeding_tracker_or_fail()
-    try:
-        qbt = clients.QBittorrent()
-    except clients.LoginRefused as e:
-        raise SeedError(str(e)) from e
-    except Exception as e:
-        raise clients.qbittorrent_unreachable() from e
+    qbt = clients.v2_client_or_fail()
     mirror.sync()  # get the current build, exactly what `pf index --sync` fetches
     if mirror.broken():
         print("a removals list could not be read, so nothing can be added: run `pf index --sync`")
@@ -42,7 +37,7 @@ def run(yes):
         if not todo:
             _done(added, already)
             return 0
-        print(f"==> Adding {len(todo)} magnets from the index build {mirror.build()} to qBittorrent")
+        print(f"==> Adding {len(todo)} magnets from the index build {mirror.build()} to {qbt.name}")
         if (
             not user.YES
             and user.ask(

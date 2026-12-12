@@ -35,7 +35,7 @@ def complete_copy(qbt, repo, old, v1, name):
     """(qBittorrent entry, folder, files) of the torrent qBittorrent holds complete, every file there at its size."""
     entry = qbt.find(v1)
     if not entry or entry.get("progress") != 1:
-        raise SeedError(f"qBittorrent must hold {repo}'s torrent complete. Run pf seed {repo}, let it finish, rerun")
+        raise SeedError(f"{qbt.name} must hold {repo}'s torrent complete. Run pf seed {repo}, let it finish, rerun")
     folder = Path(entry["save_path"], name)
     try:
         files = torrent.files_in(old)
@@ -81,7 +81,7 @@ def superseded_in_client(repo=None, name=None):
         qbt = _qbittorrent()
         budget = _ScanBudget(NUDGE_TOTAL_BUDGET)
         torrents = _matching(qbt.torrents(timeout=budget.call_timeout(NUDGE_CALL_TIMEOUT)), name)
-    except (SeedError, LoginRefused, OSError, http.client.HTTPException, ValueError, KeyError):
+    except (SeedError, LoginRefused, RuntimeError, OSError, http.client.HTTPException, ValueError, KeyError):
         return []
     found = []
     for t in torrents:
@@ -89,7 +89,16 @@ def superseded_in_client(repo=None, name=None):
             break
         try:
             status = _superseded(qbt, t, budget)
-        except (SeedError, LoginRefused, KeyError, OSError, http.client.HTTPException, ValueError, TypeError):
+        except (
+            SeedError,
+            LoginRefused,
+            RuntimeError,
+            KeyError,
+            OSError,
+            http.client.HTTPException,
+            ValueError,
+            TypeError,
+        ):
             continue
         if not status:
             continue

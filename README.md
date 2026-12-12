@@ -72,6 +72,7 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 | `QBT_URL`, `QBT_USER`, `QBT_PASS` | qBittorrent Web UI (default `http://localhost:8080`) |
 | `OLLAMA_MODELS` | Ollama model store root (default: the detected Ollama model directory) |
 | `TR_HOST`, `TR_AUTH` | Transmission RPC (default `localhost:9091`), `user:pass` |
+| `SPILL_SOCKET` | [spill](https://spill.rs) control socket (default: platform user socket; requires spill >= 0.8.4) |
 | `HF_TOKEN` | For gated repos |
 | `PF_DISABLE` | Set to `1` to turn the download hook off |
 | `PF_HF_FIRST` | `1` = download from Hugging Face first, swarm only when it fails |

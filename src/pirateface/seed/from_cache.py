@@ -312,7 +312,7 @@ def _seed(candidate, qbt, trackers, per_file):
     save_dir = out / "files"
     destination = save_dir if candidate.single else save_dir / candidate.name
     if qbt.has(candidate.v1):
-        print(f"    Already in qBittorrent: {candidate.repo}")
+        print(f"    Already in {qbt.name}: {candidate.repo}")
         return
     try:
         package.clear_links(destination)
@@ -324,12 +324,12 @@ def _seed(candidate, qbt, trackers, per_file):
         raise
     if status == "incomplete":
         package.clear_links(destination)
-        print("    qBittorrent's recheck was below 100%; removed the torrent and kept it off the cache files.")
+        print(f"    {qbt.name}'s recheck was below 100%; removed the torrent and kept it off the cache files.")
         return
     out.mkdir(parents=True, exist_ok=True)
     write_bytes(out / f"{candidate.name}.torrent", data)
     total = sum(path.stat().st_size for path in candidate.files.values())
-    print(f"    qBittorrent verified {ui.gb(total)} and is seeding {candidate.repo}.")
+    print(f"    {qbt.name} verified {ui.gb(total)} and is seeding {candidate.repo}.")
     if per_file:
         seed_model(data, save_dir, candidate.v1, verified=True)
 
@@ -358,19 +358,14 @@ def seed_from_cache(per_file=True, comfyui=None):
     if not candidates:
         print("No complete listed torrents matched the local cache files.")
         return
-    print("==> Candidate listed torrents; qBittorrent will verify each before seeding")
+    qbt = clients.v2_client_or_fail()
+    print(f"==> Candidate listed torrents; {qbt.name} will verify each before seeding")
     for candidate in candidates:
         quant = f" (quant {candidate.quant})" if candidate.quant else ""
         print(
             f"    {candidate.repo}{quant}: {candidate.matched}/{candidate.total} weight file(s), "
             f"{candidate.seeders} seeds, {candidate.leechers} leechers"
         )
-    try:
-        qbt = clients.QBittorrent()
-    except clients.LoginRefused as error:
-        raise SeedError(str(error)) from error
-    except Exception as error:
-        raise clients.qbittorrent_unreachable() from error
     key = trackers = None
     for candidate in candidates:
         if not user.YES and not user.ask(

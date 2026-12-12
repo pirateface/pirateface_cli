@@ -227,6 +227,14 @@ class QBittorrent:
         Its id here is the v2 infohash cut to 40 digits; the full one is ignored."""
         self.call("torrents/setForceStart", {"hashes": v2[:40], "value": "true"})
 
+    def add_tracker(self, infohash, url):
+        """Add one tracker URL to a torrent (enabling announce-to-all first)."""
+        h = infohash[:40]  # qBittorrent ids a v2 torrent by its hash cut to 40 digits
+        if url in self.trackers(h):
+            return
+        self.ensure_announce_all()
+        self.call("torrents/addTrackers", {"hash": h, "urls": url})
+
     def ensure_announce_all(self):
         """Announce to every tracker in every tier. qBittorrent's default stops at the first tracker that
         answers, so a keyed tracker added after the site ones would never hear from it. This changes a

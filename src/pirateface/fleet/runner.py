@@ -1,7 +1,7 @@
-"""pf fleet: the loop. Polls the fleet plan on a jittered cadence, applies each plan inside the fleet
-directory, and seeds what it holds. The first plan fetch is one-shot -- a missing or failing endpoint
-ends the invocation with a clean error -- while a running fleet backs off on failures, keeps every
-file it holds and deletes nothing when a fetch fails."""
+"""pf smart-seed: the loop. Polls the Smart Seeding plan on a jittered cadence, applies each plan inside the
+Smart Seeding directory, and seeds what it holds. The first plan fetch is one-shot -- a missing or failing
+endpoint ends the invocation with a clean error -- while a running Smart Seeding node backs off on failures,
+keeps every file it holds and deletes nothing when a fetch fails."""
 
 import contextlib
 import random
@@ -22,7 +22,7 @@ BACKOFF_CAP = 30 * 60
 
 
 def fleet_dir_of(args):
-    """--dir when given, else a dedicated fleet subdirectory of the CLI's cache directory."""
+    """--dir when given, else a dedicated Smart Seeding subdirectory of the CLI's cache directory."""
     return Path(args.dir) if args.dir else Path(config.CACHE_DIR) / "fleet"
 
 
@@ -37,7 +37,7 @@ def run(args):
         held = Store(fleet_dir)
         held.load()
     except (OSError, StoreError) as e:
-        sys.exit(f"error: could not use the fleet directory {fleet_dir}: {e}")
+        sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
     heartbeat.send(args.budget, held.entries)  # the first beat, before the first plan
     heartbeat.start(args.budget, held)
     try:
@@ -46,7 +46,7 @@ def run(args):
         sys.exit(f"error: {e}")
     ui.aligned(
         [
-            ("fleet", "pledged " + ui.gb(args.budget) + f" in {fleet_dir}"),
+            ("smart-seed", "pledged " + ui.gb(args.budget) + f" in {fleet_dir}"),
             ("plan", f"{len(current.models)} models, {ui.gb(current.allocated_bytes)} allocated"),
             ("holding", f"{len(held.entries)} files"),
         ]
@@ -62,13 +62,19 @@ def _loop(args, fleet_dir, held, current):
             _apply(args.budget, current, fleet_dir, held, handles)
             nxt = plan.fetch(args.budget, held.held_roots())
         except plan.Unavailable as e:
-            print(f"[pirateface] fleet: {e}; what is held stays seeded. Asking again in {backoff} s.", file=sys.stderr)
+            print(
+                f"[pirateface] smart-seed: {e}; what is held stays seeded. Asking again in {backoff} s.",
+                file=sys.stderr,
+            )
             time.sleep(backoff)
             backoff = min(backoff * 2, BACKOFF_CAP)
             continue
         except (OSError, RuntimeError) as e:
             # A local failure (disk, manifest): every held file is kept; ask again after a pause.
-            print(f"[pirateface] fleet: {e}; what is held stays seeded. Asking again in {backoff} s.", file=sys.stderr)
+            print(
+                f"[pirateface] smart-seed: {e}; what is held stays seeded. Asking again in {backoff} s.",
+                file=sys.stderr,
+            )
             time.sleep(backoff)
             backoff = min(backoff * 2, BACKOFF_CAP)
             continue
@@ -88,17 +94,17 @@ def _apply(budget_bytes, current, fleet_dir, held, handles):
     for job in decision.jobs:
         _fetch(job, fleet_dir, held, handles)
     for repo_id, path, why in decision.skipped:
-        print(f"[pirateface] fleet: skipped {repo_id} {path}: {why}")
+        print(f"[pirateface] smart-seed: skipped {repo_id} {path}: {why}")
     held.save()
 
 
 def _evict(entry, fleet_dir, held, handles):
     """Delete one held file the plan named for eviction -- only files this command placed, only inside
-    the fleet directory -- and stop seeding the torrent when its last file is gone."""
+    the Smart Seeding directory -- and stop seeding the torrent when its last file is gone."""
     held.entries.remove(entry)
     if on_disk(fleet_dir, entry):
         file_path(fleet_dir, entry).unlink()
-        print(f"[pirateface] fleet: evicted {entry.repo_id} {entry.path} ({ui.gb(entry.size_bytes)})")
+        print(f"[pirateface] smart-seed: evicted {entry.repo_id} {entry.path} ({ui.gb(entry.size_bytes)})")
     if not any(other.infohash == entry.infohash for other in held.entries):
         handle = handles.pop(entry.infohash, None)
         if handle is not None:
@@ -113,11 +119,11 @@ def _fetch(job, fleet_dir, held, handles):
     try:
         name, placed = fetch_model(model, job.files, fleet_dir, handles)
     except FetchError as e:
-        print(f"[pirateface] fleet: {e}; its held files are kept, asking again later")
+        print(f"[pirateface] smart-seed: {e}; its held files are kept, asking again later")
         name = getattr(e, "torrent_name", None)
         placed = getattr(e, "placed", ())
     except (RuntimeError, TimeoutError, OSError) as e:
-        print(f"[pirateface] fleet: {model.repo_id}: {e}; its held files are kept, asking again later")
+        print(f"[pirateface] smart-seed: {model.repo_id}: {e}; its held files are kept, asking again later")
         name = getattr(e, "torrent_name", None)
         placed = getattr(e, "placed", ())
     for file in placed:

@@ -1,4 +1,4 @@
-"""What one plan asks the fleet directory to do: which models' missing files to fetch, and which held
+"""What one plan asks the Smart Seeding directory to do: which models' missing files to fetch, and which held
 files to evict. Pure decisions -- no disk, no network -- so the budget and eviction rules are testable
 without a swarm. Eviction happens only when higher-priority files need the space, and only for the
 held files the plan's evict list names."""
@@ -11,7 +11,7 @@ from pirateface.fleet.plan import PlanFile, PlanModel
 
 @dataclass(frozen=True)
 class FetchJob:
-    """One model's files the fleet directory does not hold yet."""
+    """One model's files the Smart Seeding directory does not hold yet."""
 
     model: PlanModel
     files: tuple[PlanFile, ...]

@@ -1,8 +1,8 @@
-"""The fleet directory's state: which files this command placed there, and what it may evict.
+"""The Smart Seeding directory's state: which files this command placed there, and what it may evict.
 
 The manifest is the only record of ownership: eviction deletes files only when a manifest entry names
-them and the plan's evict list also names them, so nothing outside the fleet's own placements is ever
-touched. Every path is re-checked against the fleet directory at delete time."""
+them and the plan's evict list also names them, so nothing outside the node's own placements is ever
+touched. Every path is re-checked against the Smart Seeding directory at delete time."""
 
 import json
 from dataclasses import dataclass, field
@@ -14,7 +14,7 @@ MANIFEST = "state.json"
 
 
 class StoreError(Exception):
-    """The fleet directory's manifest could not be read: the command refuses to run rather than guess
+    """The Smart Seeding directory's manifest could not be read: the command refuses to run rather than guess
     what it owns."""
 
 
@@ -24,7 +24,7 @@ class HeldFile:
     file_root: str
     infohash: str
     repo_id: str
-    torrent_name: str  # the folder the torrent writes under the fleet directory
+    torrent_name: str  # the folder the torrent writes under the Smart Seeding directory
     size_bytes: int
 
 
@@ -34,7 +34,7 @@ class Store:
     entries: list = field(default_factory=list)
 
     def load(self):
-        """The manifest's entries; an empty fleet directory holds nothing."""
+        """The manifest's entries; an empty Smart Seeding directory holds nothing."""
         manifest = self.fleet_dir / MANIFEST
         if not manifest.exists():
             return
@@ -42,7 +42,7 @@ class Store:
             body = json.loads(manifest.read_text())
             self.entries = [HeldFile(**entry) for entry in body["entries"]]
         except (OSError, ValueError, KeyError, TypeError) as e:
-            raise StoreError(f"could not read the fleet directory's manifest ({manifest}): {e}") from e
+            raise StoreError(f"could not read the Smart Seeding directory's manifest ({manifest}): {e}") from e
 
     def save(self):
         write_bytes(
@@ -70,7 +70,7 @@ def evictable(entries, evict):
 
 
 def on_disk(fleet_dir, entry):
-    """True when the entry's file is still inside the fleet directory: the one check every delete and
+    """True when the entry's file is still inside the Smart Seeding directory: the one check every delete and
     every byte count goes through."""
     path = (fleet_dir / entry.torrent_name / entry.path).resolve()
     return path.is_file() and path.is_relative_to(fleet_dir.resolve())

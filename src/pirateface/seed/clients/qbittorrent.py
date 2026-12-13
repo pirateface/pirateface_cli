@@ -11,7 +11,7 @@ import urllib.request
 import uuid
 
 from pirateface._internal.http import request as _http_request
-from pirateface.seed.clients.common import KEYED, LoginRefused, tracker_update_loop
+from pirateface.seed.clients.common import KEYED, LoginRefused, RecheckStatus, tracker_update_loop
 
 
 def _field(boundary, name, *, filename=None, content_type=None):
@@ -179,6 +179,29 @@ class QBittorrent:
         except ValueError:
             return []
 
+    def _wait_for_added(self, ids, timeout=30):
+        """Poll until the client reports an added torrent, or raise after `timeout` seconds."""
+        deadline = time.monotonic() + timeout
+        added = self.find(*ids)
+        while not added and time.monotonic() < deadline:
+            time.sleep(0.5)
+            added = self.find(*ids)
+        if not added:
+            raise RuntimeError("qBittorrent did not report the added torrent")
+        return added
+
+    def _wait_for_recheck(self, torrent_hash, ids, timeout):
+        """True when the recheck finishes at 100%; False when incomplete or timed out."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            current = self.find(*ids, torrent_hash)
+            if not current:
+                raise RuntimeError("qBittorrent removed the torrent during its recheck")
+            if "check" not in current.get("state", "").casefold():
+                return current.get("amount_left") == 0 and current.get("progress", 0) >= 1
+            time.sleep(2)
+        return False
+
     def add_paused_and_recheck(self, data, save_dir, v1, timeout=1800):
         """Add the torrent stopped for rechecking; resume only a complete verified match.
 
@@ -187,34 +210,16 @@ class QBittorrent:
         ids = [v1]
         try:
             ids.extend(self.add(data, save_dir, paused=True, stopped=True))
-            deadline = time.monotonic() + 30
-            added = self.find(*ids)
-            while not added and time.monotonic() < deadline:
-                time.sleep(0.5)
-                added = self.find(*ids)
-            if not added:
-                raise RuntimeError("qBittorrent did not report the added torrent")
-            torrent_hash = added["hash"]
+            torrent_hash = self._wait_for_added(ids)["hash"]
             self.call("torrents/recheck", {"hashes": torrent_hash})
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                current = self.find(*ids, torrent_hash)
-                if not current:
-                    raise RuntimeError("qBittorrent removed the torrent during its recheck")
-                if "check" not in current.get("state", "").casefold():
-                    complete = current.get("amount_left") == 0 and current.get("progress", 0) >= 1
-                    if complete:
-                        self._start(torrent_hash)
-                        return "seeding"
-                    self.remove(torrent_hash)
-                    return "incomplete"
-                time.sleep(2)
+            if self._wait_for_recheck(torrent_hash, ids, timeout):
+                self._start(torrent_hash)
+                return RecheckStatus.SEEDING
             self.remove(torrent_hash)
-            return "incomplete"
+            return RecheckStatus.INCOMPLETE
         except Exception:
             with contextlib.suppress(Exception):
-                current = self.find(*ids)
-                if current:
+                if current := self.find(*ids):
                     self.remove(current["hash"])
             raise
 

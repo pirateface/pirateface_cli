@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from pirateface.seed.clients.common import KEYED, LoginRefused, is_pirateface, tracker_update_loop
+from pirateface.seed.clients.common import KEYED, LoginRefused, RecheckStatus, is_pirateface, tracker_update_loop
 
 _MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 _MIN_VERSION = (0, 8, 4)
@@ -240,17 +240,17 @@ class Spill:
                 # A failed recheck can stay in state="queued" with retry_at set; check last_error first.
                 if row.get("last_error"):
                     self.remove(torrent_id)
-                    return "incomplete"
+                    return RecheckStatus.INCOMPLETE
                 state = row.get("state", "")
                 if state not in ("checking", "queued", "starting", "recovering", "stopping"):
                     if row.get("completed"):
                         self.rpc({"op": "resume", "id": torrent_id})
-                        return "seeding"
+                        return RecheckStatus.SEEDING
                     self.remove(torrent_id)
-                    return "incomplete"
+                    return RecheckStatus.INCOMPLETE
                 time.sleep(0.5)
             self.remove(torrent_id)
-            return "incomplete"
+            return RecheckStatus.INCOMPLETE
         except Exception:
             with contextlib.suppress(Exception):
                 if torrent_id:

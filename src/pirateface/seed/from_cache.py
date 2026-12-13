@@ -322,7 +322,7 @@ def _seed(candidate, qbt, trackers, per_file):
     except Exception:
         package.clear_links(destination)
         raise
-    if status == "incomplete":
+    if status == clients.RecheckStatus.INCOMPLETE:
         package.clear_links(destination)
         print(f"    {qbt.name}'s recheck was below 100%; removed the torrent and kept it off the cache files.")
         return

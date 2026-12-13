@@ -4,7 +4,7 @@ The implementations live in transmission.py, qbittorrent.py and spill.py; the sh
 tracker regexes and the help line in common.py. This module is the facade every caller imports.
 """
 
-from pirateface.seed.clients.common import HELP, LoginRefused, is_pirateface
+from pirateface.seed.clients.common import HELP, LoginRefused, RecheckStatus, is_pirateface
 from pirateface.seed.clients.qbittorrent import QBittorrent
 from pirateface.seed.clients.spill import Spill
 from pirateface.seed.clients.transmission import Transmission
@@ -16,6 +16,7 @@ __all__ = [
     "V2_CLIENTS",
     "LoginRefused",
     "QBittorrent",
+    "RecheckStatus",
     "Spill",
     "add",
     "is_pirateface",

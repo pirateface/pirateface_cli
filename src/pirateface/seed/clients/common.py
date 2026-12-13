@@ -1,6 +1,7 @@
 """Shared pieces for the user's torrent clients: the refusal error, the Pirate Face tracker regexes and HELP."""
 
 import re
+from enum import StrEnum
 
 HELP = (
     "Transmission: its remote access (RPC) must be on (TR_HOST, TR_AUTH=user:pass). "
@@ -11,6 +12,13 @@ HELP = (
 
 class LoginRefused(Exception):
     """The client answered but wouldn't let us in: worth telling the user, unlike a client that isn't running."""
+
+
+class RecheckStatus(StrEnum):
+    """Outcome of add_paused_and_recheck: verified and seeding, or removed as incomplete."""
+
+    SEEDING = "seeding"
+    INCOMPLETE = "incomplete"
 
 
 PIRATEFACE = re.compile(r"^(udp|https?)://tracker\.pirateface\.co[:/]")

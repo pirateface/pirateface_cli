@@ -17,9 +17,10 @@ def _work_name(value):
 
 
 def _swarm_settings(config, args):
-    """Apply the download's swarm settings before the libtorrent session exists."""
-    config.SWARM_NO_UPLOAD = args.no_upload
-    config.SWARM_NO_DHT = args.no_dht
+    """Apply the download's swarm settings before the libtorrent session exists. Explicit CLI flags win;
+    otherwise the environment-provided defaults from config.py stand."""
+    config.SWARM_NO_UPLOAD = args.no_upload or config.SWARM_NO_UPLOAD
+    config.SWARM_NO_DHT = args.no_dht or config.SWARM_NO_DHT
     if args.upload_rate is not None:
         config.SWARM_UPLOAD_RATE = args.upload_rate
     if args.download_rate is not None:
@@ -536,8 +537,13 @@ def _main():
     from pirateface.client.files import Unavailable
 
     _swarm_settings(config, args)  # before either branch: the session is created on first use, either way
-    if args.no_upload and args.upload_rate is not None:
-        sys.exit("error: --no-upload can't be combined with --max-upload-rate")
+    if args.upload_rate is None and config.SWARM_UPLOAD_RATE_ERROR:
+        sys.exit(f"error: {config.SWARM_UPLOAD_RATE_ERROR}")
+    if config.SWARM_NO_UPLOAD and config.SWARM_UPLOAD_RATE:
+        sys.exit(
+            "error: no-upload can't be combined with a max upload rate "
+            "(drop --no-upload/PF_NO_UPLOAD or --max-upload-rate/PF_MAX_UPLOAD_RATE)"
+        )
     if not (m := magnet.target_magnet(args.repo_id)):
         if not REPO_STRICT.fullmatch(args.repo_id or ""):
             sys.exit(f"error: {magnet.NOT_A_TARGET.format(target=args.repo_id)}")

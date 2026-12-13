@@ -21,6 +21,8 @@ _session = None
 def _get_session():
     global _session
     if _session is None:
+        if config.SWARM_UPLOAD_RATE_ERROR:
+            raise SystemExit(f"error: {config.SWARM_UPLOAD_RATE_ERROR}")
         debug = config.flag("PF_DEBUG")
         settings = {
             "listen_interfaces": config.LISTEN,

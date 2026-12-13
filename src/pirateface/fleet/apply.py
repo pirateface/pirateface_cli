@@ -34,7 +34,8 @@ def decide(plan, held, budget_bytes, fleet_dir):
     the set of eligible candidates, not a resolved drop list: only the least-priority candidates needed
     to free the space are dropped, most-wanted held files never."""
     decision = Decision()
-    held_keys = {(entry.infohash, entry.path) for entry in held}
+    # Partials are on disk but unusable: the plan must still ask the worker to fetch them.
+    held_keys = {(entry.infohash, entry.path) for entry in held if not entry.partial}
     occupied = store.occupied_bytes(fleet_dir, held)
     evict_pool = list(store.evictable(held, plan.evict))
     # The plan's evict list is a set of candidates, not a drop list: order it least priority first

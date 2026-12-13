@@ -218,19 +218,29 @@ def _evict(entry, fleet_dir, held, handles):
 
 def _fetch(job, fleet_dir, held, handles):
     """Download one model's missing files, then record them. A model whose bytes did not arrive keeps
-    whatever files did: libtorrent re-checks them on the next attempt instead of starting over."""
+    whatever files did: libtorrent re-checks them on the next attempt instead of starting over. Placed
+    files are recorded complete; files with partial bytes on disk are recorded as partials so the
+    disk budget counts them and they can be evicted like any other held file."""
     model = job.model
     try:
         name, placed = fetch_model(model, job.files, fleet_dir, handles)
+        partials = ()
     except FetchError as e:
         print(f"[pirateface] smart-seed: {e}; its held files are kept, asking again later")
         name = getattr(e, "torrent_name", None)
         placed = getattr(e, "placed", ())
+        partials = getattr(e, "partials", ())
     except (RuntimeError, TimeoutError, OSError) as e:
         print(f"[pirateface] smart-seed: {model.repo_id}: {e}; its held files are kept, asking again later")
         name = getattr(e, "torrent_name", None)
         placed = getattr(e, "placed", ())
+        partials = getattr(e, "partials", ())
+    if not name:
+        return
     for file in placed:
+        held.entries = [
+            entry for entry in held.entries if not (entry.infohash == model.infohash and entry.path == file.path)
+        ]
         held.entries.append(
             HeldFile(
                 path=file.path,
@@ -239,5 +249,21 @@ def _fetch(job, fleet_dir, held, handles):
                 repo_id=model.repo_id,
                 torrent_name=name,
                 size_bytes=file.size_bytes,
+                partial=False,
+            )
+        )
+    for file, actual in partials:
+        held.entries = [
+            entry for entry in held.entries if not (entry.infohash == model.infohash and entry.path == file.path)
+        ]
+        held.entries.append(
+            HeldFile(
+                path=file.path,
+                file_root=file.file_root,
+                infohash=model.infohash,
+                repo_id=model.repo_id,
+                torrent_name=name,
+                size_bytes=actual,
+                partial=True,
             )
         )

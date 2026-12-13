@@ -5,6 +5,7 @@ open so the session seeds what was downloaded."""
 
 import contextlib
 import re
+from pathlib import Path
 
 import libtorrent as lt
 
@@ -17,6 +18,13 @@ from pirateface.magnet import _wait_download
 
 _V1 = re.compile(r"[0-9a-f]{40}")
 _V2 = re.compile(r"[0-9a-f]{64}")
+
+# A trickle (a few KB/s on a multi-GB file) must not block the sequential plan loop for days.
+# Once a fetch has run for MIN_RATE_WINDOW, an average sustained rate below MIN_RATE_BPS counts as a stall;
+# the deadline is generous and exists so a stuck swarm cannot hold the loop indefinitely.
+MIN_RATE_WINDOW = 5 * 60
+MIN_RATE_BPS = 20 * 1024
+DEADLINE_SECONDS = 12 * 3600
 
 
 class FetchError(Exception):
@@ -95,7 +103,15 @@ def fetch_model(model, files, fleet_dir, handles):
     total = sum(ti.files().file_size(i) for i in indices)
     ui.banner(model.repo_id, len(indices), total, "the Smart Seeding plan")
     try:
-        _wait_download(h, ti, indices, total)
+        _wait_download(
+            h,
+            ti,
+            indices,
+            total,
+            min_rate_bps=MIN_RATE_BPS,
+            min_rate_window=MIN_RATE_WINDOW,
+            deadline_seconds=DEADLINE_SECONDS,
+        )
     except (RuntimeError, TimeoutError) as e:
         # A stall or an error mid-download: whatever is already whole stays on disk and is recorded, so
         # the next attempt re-checks it instead of starting over. Unprioritize the rest first: a stalled
@@ -105,10 +121,24 @@ def fetch_model(model, files, fleet_dir, handles):
             h.prioritize_files([0] * ti.num_files())
             h.prioritize_pieces([0] * ti.num_pieces())
         progress = h.file_progress(lt.torrent_handle.piece_granularity)
-        placed = tuple(file for file, i in pairs if progress[i] >= ti.files().file_size(i))
+        fs = ti.files()
+        placed = tuple(file for file, i in pairs if progress[i] >= fs.file_size(i))
+        placed_paths = {file.path for file in placed}
+        partials = []
+        for file, _i in pairs:
+            if file.path in placed_paths:
+                continue
+            partial_file = Path(fleet_dir) / ti.name() / file.path
+            try:
+                size = partial_file.stat().st_size
+            except OSError:
+                size = 0
+            if size > 0:
+                partials.append((file, size))
         error = FetchError(f"{model.repo_id}: {e}; {len(placed)} of {len(pairs)} files are on disk")
         error.torrent_name = ti.name()
         error.placed = placed
+        error.partials = tuple(partials)
         raise error from e
     alerts.flush_to_disk(h)
     return ti.name(), tuple(file for file, _ in pairs)

@@ -118,8 +118,10 @@ def send(budget_bytes, entries, live=None):
     """One beat to POST /api/smart-seed/heartbeat, carrying the account key when one is saved. `live` is a
     callable entries -> (rates, progress, download_bps, pending); the startup beat passes nothing, so it
     reports 0 / [].
+    Partials are not reported: they are not usable files yet.
     Never raises: an unreachable site, a refused request, or a malformed body is an outage of the beat,
     not of the node."""
+    entries = [entry for entry in entries if not entry.partial]
     with contextlib.suppress(Exception):
         rates, progress, download_bps, pending = live(entries) if live is not None else ({}, {}, 0, [])
         headers = {"Content-Type": "application/json"}

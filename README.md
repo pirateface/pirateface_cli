@@ -102,7 +102,7 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 | `PF_STALL_TIMEOUT` | seconds of no progress before a download gives up (default 60) |
 | `PF_ONLY_STALL_TIMEOUT` | the stall budget when the swarm is the only path (default 600) |
 
-Downloads use libtorrent's defaults: listen on `0.0.0.0:0,[::]:0` (change via `PF_LISTEN`), DHT and LSD peer discovery, and uncapped upload while downloading. UPnP and NAT-PMP port mapping are disabled, and no port is opened for a downloading client.
+Downloads use libtorrent's defaults: listen on `0.0.0.0:0,[::]:0` (change via `PF_LISTEN`), DHT and LSD peer discovery, and uncapped upload while downloading. UPnP port mapping is disabled, and no port is opened for a downloading client.
 
 ## Development
 

@@ -26,6 +26,7 @@ class HeldFile:
     repo_id: str
     torrent_name: str  # the folder the torrent writes under the Smart Seeding directory
     size_bytes: int
+    partial: bool = False  # True when the file is only partly on disk: size_bytes is the actual on-disk size
 
 
 @dataclass
@@ -52,8 +53,9 @@ class Store:
 
     def held_roots(self):
         """The distinct file roots held, falling back to the infohash when a plan carried no file root:
-        what the plan's holding parameter asks with."""
-        return list(dict.fromkeys(entry.file_root or entry.infohash for entry in self.entries))
+        what the plan's holding parameter asks with. Partials are not reported: they are not usable
+        files, and the plan must ask the worker to fetch them again."""
+        return list(dict.fromkeys(entry.file_root or entry.infohash for entry in self.entries if not entry.partial))
 
     def evictable(self, evict):
         return evictable(self.entries, evict)
@@ -81,4 +83,16 @@ def file_path(fleet_dir, entry):
 
 
 def occupied_bytes(fleet_dir, entries):
-    return sum(entry.size_bytes for entry in entries if on_disk(fleet_dir, entry))
+    total = 0
+    for entry in entries:
+        if not on_disk(fleet_dir, entry):
+            continue
+        if entry.partial:
+            # A partial entry records the size at record time; count what is on disk now.
+            try:
+                total += file_path(fleet_dir, entry).stat().st_size
+            except OSError:
+                total += entry.size_bytes
+        else:
+            total += entry.size_bytes
+    return total

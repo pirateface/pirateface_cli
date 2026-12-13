@@ -90,7 +90,8 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 | `PF_DISABLE` | Set to `1` to turn the download hook off |
 | `PF_HF_FIRST` | `1` = download from Hugging Face first, swarm only when it fails |
 | `PF_NO_BLOCK_PROOFS` | `1` = `pf work`, `submit` and `seed` submit without block proofs (default: they prove random 16 KiB blocks against the torrent's v2 hashes) |
-| `PF_LISTEN` | libtorrent listen interfaces (default `0.0.0.0:0,[::]:0`) |
+| `PF_LISTEN` | libtorrent listen interfaces (default `0.0.0.0:0,[::]:0`; `127.0.0.1:0,[::1]:0` when `PF_NO_INCOMING` is set). Always wins over `PF_NO_INCOMING` |
+| `PF_NO_INCOMING` | `1` = bind localhost only (`127.0.0.1:0,[::1]:0`); explicit `PF_LISTEN` overrides it |
 | `PF_CACHE` | cache directory (default `~/.cache/pirateface`); index shards live here |
 | `PIRATEFACE_SEEDS` | folder for seeded models and links (default `~/pirateface-seeds`) |
 | `PF_API` | site API base (default `https://pirateface.co`) |
@@ -99,13 +100,13 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 | `PF_DEBUG` | `1` = verbose libtorrent alerts and debug output |
 | `PF_NO_UPLOAD` | `1` = share nothing while downloading (capped at 1 byte/s); overrides `PF_MAX_UPLOAD_RATE` |
 | `PF_MAX_UPLOAD_RATE` | decimal MB/s cap on swarm uploads, e.g. `5` for 5 MB/s (same range and validation as `--max-upload-rate`; invalid values are rejected at startup) |
-| `PF_NO_DHT` | `1` = no DHT: peers come from trackers and web seeds only |
+| `PF_NO_DHT` | `1` = no DHT: peers come from trackers and web seeds only. The DHT announces infohashes to the public distributed hash table; LSD is also disabled |
 | `PF_HASHING_THREADS` | files hashed in parallel while building a torrent (1-256; `--hashing-threads` overrides) |
 | `PF_METADATA_TIMEOUT` | seconds to wait for a torrent's file list (default 30) |
 | `PF_STALL_TIMEOUT` | seconds of no progress before a download gives up (default 60) |
 | `PF_ONLY_STALL_TIMEOUT` | the stall budget when the swarm is the only path (default 600) |
 
-Downloads use libtorrent's defaults: listen on `0.0.0.0:0,[::]:0` (change via `PF_LISTEN`), DHT and LSD peer discovery, and uncapped upload while downloading. UPnP port mapping is disabled, and no port is opened for a downloading client.
+Downloads use libtorrent's defaults: listen on `0.0.0.0:0,[::]:0` (change via `PF_LISTEN`; bind loopback only via `PF_NO_INCOMING`), DHT peer discovery (LSD is disabled), and uncapped upload while downloading. UPnP port mapping is disabled, and no port is opened for a downloading client.
 
 These settings also apply in Hugging Face hook mode, where no CLI flags are parsed: `PF_NO_UPLOAD`, `PF_MAX_UPLOAD_RATE` and `PF_NO_DHT` become the session's defaults, and explicit `pf download` flags still override them. In hook mode the fetched torrent stays open (and seeding) for the life of the Python process unless capped or disabled, so a long-running process such as a training run uploads at no limit unless you set one.
 

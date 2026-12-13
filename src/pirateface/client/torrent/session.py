@@ -37,6 +37,8 @@ def _get_session():
             "min_announce_interval": 60,
             # The session destructor waits on UPnP unmapping the router port, which can take 20s+ and outlast Ctrl-C.
             "enable_upnp": False,
+            # LAN multicast peer discovery is unused (swarms use the site tracker + web seed) and leaks infohashes.
+            "enable_lsd": False,
             # Bound the session's anonymous heap: multi-gigabyte models use 64 MiB pieces whose in-flight
             # partial buffers and queued writes otherwise pile up across a long-running Smart Seeding fleet.
             "cache_size": 1024,  # 16 MiB of 16 KiB blocks

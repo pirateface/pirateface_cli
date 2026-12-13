@@ -1,6 +1,6 @@
 # Canonical Packing Standard (v1)
 
-Help keep open-weight models free: install with `uv tool install pirateface` and seed with `pirateface smart-seed --budget 10GiB`.
+Help keep open-weight models free: install with `uv tool install pirateface` and seed with `pirateface seed --budget 10GiB`.
 
 ## Overview
 
@@ -235,4 +235,4 @@ assert hashlib.sha256(enc).hexdigest() == "d32a8c1e6387e894af6f1edea849b007500cd
 
 ---
 
-Browse models on [pirateface.co](https://pirateface.co), or help keep open-weight models free with `pirateface smart-seed --budget 10GiB`.
+Browse models on [pirateface.co](https://pirateface.co), or help keep open-weight models free with `pirateface seed --budget 10GiB`.

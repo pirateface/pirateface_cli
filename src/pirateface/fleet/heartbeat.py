@@ -46,19 +46,58 @@ def _active_infohashes(entries):
     return active
 
 
-def payload(budget_bytes, entries, rates=None, download_bps=0):
+def payload(budget_bytes, entries, rates=None, download_bps=0, progress=None, pending=None):
     """One beat's JSON body: what the node pledged, how many files it holds, which file roots and which
-    torrents are active, plus the live transfer rates when a rates snapshot was passed (defaults to 0 / []
-    when nothing is live yet, e.g. the startup beat). rates maps (infohash, path) to (upload_bps, download_bps).
+    torrents are active, plus the live transfer rates and per-file download progress when a rates snapshot
+    was passed (defaults to 0 / [] when nothing is live yet, e.g. the startup beat). rates maps
+    (infohash, path) to (upload_bps, download_bps); progress maps (infohash, path) to a float in [0.0, 1.0].
+    pending is the selected-but-still-downloading files the current plan names, each with .path, .file_root
+    and .infohash; held files win the dedup over them. Held files with no live progress report 1.0.
     """
     rates = rates or {}
+    progress = progress or {}
+    pending = pending or []
+    seen_keys = set()
+    seen_roots = set()
     file_rates = []
     for entry in entries:
         root = str(entry.file_root or entry.infohash).strip().lower()
         if not _HEX40_OR_64.fullmatch(root):
             continue
-        up, down = rates.get((entry.infohash, entry.path), (0, 0))
-        file_rates.append({"file_root": root, "upload_bps": int(up), "download_bps": int(down)})
+        key = (entry.infohash, entry.path)
+        if key in seen_keys or root in seen_roots:
+            continue
+        seen_keys.add(key)
+        seen_roots.add(root)
+        up, down = rates.get(key, (0, 0))
+        p = progress.get(key, 1.0)
+        file_rates.append(
+            {
+                "file_root": root,
+                "upload_bps": int(up),
+                "download_bps": int(down),
+                "progress": min(1.0, max(0.0, float(p))),
+            }
+        )
+    for item in pending:
+        root = str(item.file_root or item.infohash).strip().lower()
+        if not _HEX40_OR_64.fullmatch(root):
+            continue
+        key = (item.infohash, item.path)
+        if key in seen_keys or root in seen_roots:
+            continue
+        seen_keys.add(key)
+        seen_roots.add(root)
+        up, down = rates.get(key, (0, 0))
+        p = progress.get(key, 0.0)
+        file_rates.append(
+            {
+                "file_root": root,
+                "upload_bps": int(up),
+                "download_bps": int(down),
+                "progress": min(1.0, max(0.0, float(p))),
+            }
+        )
     return {
         "pledged_bytes": int(budget_bytes),
         "active_file_count": len(entries),
@@ -71,16 +110,17 @@ def payload(budget_bytes, entries, rates=None, download_bps=0):
 
 def send(budget_bytes, entries, live=None):
     """One beat to POST /api/smart-seed/heartbeat, carrying the account key when one is saved. `live` is a
-    callable entries -> (rates, download_bps); the startup beat passes nothing, so it reports 0 / [].
+    callable entries -> (rates, progress, download_bps, pending); the startup beat passes nothing, so it
+    reports 0 / [].
     Never raises: an unreachable site, a refused request, or a malformed body is an outage of the beat,
     not of the node."""
     with contextlib.suppress(Exception):
-        rates, download_bps = live(entries) if live is not None else ({}, 0)
+        rates, progress, download_bps, pending = live(entries) if live is not None else ({}, {}, 0, [])
         headers = {"Content-Type": "application/json"}
         key = read_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        body = json.dumps(payload(budget_bytes, entries, rates, download_bps)).encode()
+        body = json.dumps(payload(budget_bytes, entries, rates, download_bps, progress, pending)).encode()
         with request(f"{API}/api/smart-seed/heartbeat", TIMEOUT, method="POST", headers=headers, data=body) as answer:
             answer.read()
 

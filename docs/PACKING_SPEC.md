@@ -1,17 +1,49 @@
 # Canonical Packing Standard (v1)
 
-Normative rules to pack a model folder into a hybrid (BitTorrent v1 + v2, BEP 52) `.torrent` with an `info` dictionary byte-identical to the reference hybrid builder (`seed/hybrid.py` @ `e1c7dcc`), producing matching v1 (`btih`) and v2 (`btmh`) infohashes.
+## Overview
+
+**Same files in, same infohash out.** This standard makes independent tools produce the same torrent from the same model folder.
+
+BitTorrent does not guarantee that by itself. A torrent is identified by its infohash, a hash of its `info` dictionary. BEP 47 (padding files) and BEP 52 (BitTorrent v2) leave room for choices inside `info`, and tools differ on piece size, file order, pad file names, and layout. Two compliant tools can therefore pack the same folder into different infohashes. Peers on one infohash do not find peers on the other, so the swarm splits and each half has fewer seeders.
+
+This standard fixes those choices:
+
+- **Layout:** always a multi-file hybrid torrent (v1 + v2), even for one file.
+- **File order:** paths sort by raw UTF-8 bytes, one path component at a time.
+- **Piece size:** computed from total size alone, from 256 KiB to 256 MiB.
+- **Padding:** with two or more files, BEP 47 zero padding makes every file end on a piece edge. The reference builder names pads `.pad/<n>-<length>`; Section 5 covers the bare `.pad/<length>` form also found in live torrents.
+- **v2 hashes:** each non-empty file gets a BEP 52 merkle root built from 16 KiB blocks.
+- **`info` dictionary:** exactly six keys, hashed once with SHA-1 (v1, `btih`) and once with SHA-256 (v2, `btmh`).
+
+Sections 1 to 5 are the normative rules. Section 6 has test vectors to check an implementation against.
+
+**Conformance target:** the `info` dictionary must be byte-identical to the output of the reference hybrid builder (`seed/hybrid.py` @ `e1c7dcc`), which gives matching v1 and v2 infohashes.
 
 ## 1. Bencoding, `info` Keys, and Infohashes
 
-Canonical bencoding:
+This section fixes how `info` is turned into bytes and hashed. Both infohashes cover those exact bytes, so one extra key or one key out of order gives a different torrent.
+
+### Canonical bencoding
 
 - **Integer:** `i<decimal>e`, no leading zeros (`i2e`).
 - **Byte string:** `<length>:<bytes>` (text UTF-8 encoded).
 - **List:** `l<item>...e`.
 - **Dictionary:** `d<key><value>...e`, keys sorted lexicographically by raw UTF-8 bytes.
 
-`info` always contains exactly six keys in sorted order: `file tree`, `files`, `meta version` (`2`), `name`, `piece length`, `pieces`.
+### The six `info` keys
+
+`info` always contains exactly six keys in sorted order:
+
+| Key | Holds | Defined in |
+| --- | --- | --- |
+| `file tree` | v2 file list with merkle roots | Section 5 |
+| `files` | v1 file list, including pad files | Section 5 |
+| `meta version` | `2` | Section 1 |
+| `name` | Root folder name | Section 2 |
+| `piece length` | Piece size in bytes | Section 4 |
+| `pieces` | v1 SHA-1 piece digests | Section 5 |
+
+### Infohashes
 
 Infohashes are computed over `bencode(info)` alone:
 
@@ -22,10 +54,16 @@ Fields outside `info` (`announce`, `announce-list`, `piece layers`, `url-list`) 
 
 ## 2. Root `name` and Multi-File Layout
 
+This section fixes the root name and the torrent shape. Both are inside `info`, so `model` versus `author--model`, or single-file versus multi-file layout, splits the swarm even when the file contents match.
+
 - `info.name` is the folder or repo basename (for `author/model`, `model`, never `author--model`).
 - Hybrid torrents (`meta version: 2`) always use multi-file layout (`files` + `file tree`, never root `length`), even with 1 file.
 
 ## 3. File Selection and Sort Order
+
+This section fixes which files go in and in what order. One extra dotfile, or two files swapped, changes both infohashes.
+
+### File selection
 
 Selection differs by flow:
 
@@ -33,12 +71,24 @@ Selection differs by flow:
 - **Unstaged (`hybrid.files_under`):** includes all files (including dotfiles), excluding only a top-level `.pad` directory.
 - **Work lease (`pf work`):** packs the exact file list from the site lease (includes dotfiles such as `.gitattributes` when listed).
 
-Ordering and path rules:
+### Path rules
 
-- Paths are relative POSIX paths split into UTF-8 component lists (`["subdir", "file.gguf"]`). Empty directories are omitted; symlinks are dereferenced as regular files (never `"attr": "l"`). A folder with no files is invalid.
-- Sort key is bytewise UTF-8 **per component** (`[s.encode() for s in parts]`), not joined-string order. Example: `a/b` (`[b"a", b"b"]`) sorts before `a.txt` (`[b"a.txt"]`); whole-string sorting reverses them because `.` (`0x2E`) < `/` (`0x2F`).
+- Paths are relative POSIX paths split into UTF-8 component lists (`["subdir", "file.gguf"]`).
+- Empty directories are omitted.
+- Symlinks are dereferenced as regular files (never `"attr": "l"`).
+- A folder with no files is invalid.
+
+### Sort order
+
+Sort key is bytewise UTF-8 **per component** (`[s.encode() for s in parts]`), not joined-string order.
+
+Example: `a/b` (`[b"a", b"b"]`) sorts before `a.txt` (`[b"a.txt"]`). Whole-string sorting reverses them because `.` (`0x2E`) < `/` (`0x2F`).
 
 ## 4. Piece Length
+
+This section fixes the piece size as a function of total size alone. Piece size decides where every v1 piece starts and how much padding each file gets, so two tools that pick different sizes never share an infohash.
+
+The function targets at most 2,000 pieces, starting at 256 KiB and doubling up to 64 MiB. Past that, it goes to 128 MiB and then 256 MiB only to stay within 57,000 pieces. At 256 MiB it stops growing.
 
 `total_size` is the sum of real (unpadded) file sizes in bytes (`src/pirateface/seed/hybrid.py`):
 
@@ -72,10 +122,16 @@ def piece_length(total_size):
 
 ## 5. BEP 47 Padding and BEP 52 Merkle Trees
 
+This section fixes how file contents become hashes: v1 hashes one padded stream of all files, and v2 hashes each file on its own. Pad names, pad sizes, and merkle roots all sit inside `info`, so any disagreement here changes both infohashes.
+
+Below, `plen` is the piece length from Section 4 and `size` is the real file size in bytes.
+
 ### `files` and `file tree`
 
 - Real file in `files`: `{"length": size, "path": parts}` (never has `pieces root`).
-- Real file in `file tree`: nested dicts along `parts`, leaf `""`: `{"length": size, "pieces root": <32-byte raw SHA-256>}` if `size > 0`, or `{"length": 0}` (no `pieces root`) if `size == 0`.
+- Real file in `file tree`: nested dicts along `parts`, ending in a leaf keyed `""`:
+  - `size > 0`: `{"length": size, "pieces root": <32-byte raw SHA-256>}`.
+  - `size == 0`: `{"length": 0}` (no `pieces root`).
 - Pad file: `{"attr": "p", "length": pad, "path": ...}` in `files` only, never in `file tree`.
 
 ### BEP 47 padding (v1 `pieces`)
@@ -83,19 +139,36 @@ def piece_length(total_size):
 - Applied only when `len(real_files) > 1`. Single-file torrents emit no pad entries and hash the final v1 chunk at its actual length.
 - When applied, for every real file (including the last), `pad = (-size) % plen`. If `pad > 0`, append `pad` zero bytes to the v1 stream and append a pad entry immediately after that file in `files`.
 - `pieces` is the concatenation of 20-byte SHA-1 digests of each `plen`-byte chunk of the (file + pad) stream in sort order.
-- **Pad path conventions change both infohashes** because `files` is inside `info`, even when `pieces` and `file tree` are identical. Two conventions exist in live torrents:
-  - **Indexed (`hybrid.py`):** `[".pad", f"{n}-{pad}"]` (`n` starts at 1).
-  - **Bare (BEP 47 / libtorrent `create_torrent`):** `[".pad", f"{pad}"]`.
-  Match the original convention to reproduce an existing infohash.
+
+**Pad path conventions change both infohashes** because `files` is inside `info`, even when `pieces` and `file tree` are identical. Two conventions exist in live torrents:
+
+- **Indexed (`hybrid.py`):** `[".pad", f"{n}-{pad}"]` (`n` starts at 1).
+- **Bare (BEP 47 / libtorrent `create_torrent`):** `[".pad", f"{pad}"]`.
+
+Match the original convention to reproduce an existing infohash.
 
 ### BEP 52 v2 Merkle trees
 
-- Hash each 16 KiB (`BLOCK = 16384`) block of a file with `SHA-256(block)` (final block may be shorter).
-- `per_piece = plen // 16384`, `ZERO = bytes(32)` (32 literal zero bytes), `piece_pad = merkle([ZERO] * per_piece, ZERO)`.
-- `merkle(nodes, pad)` pads `nodes` with `pad` to the next power of two, then hashes adjacent pairs `SHA-256(left || right)` up to a 32-byte root.
-- `size == 0`: omit `pieces root` and `piece layers`.
-- `0 < size <= plen`: `pieces root = merkle(leaves, ZERO)`; omit `piece layers`.
-- `size > plen`: each full piece has root `merkle(piece_leaves, ZERO)`; a partial final piece pads its leaves with `ZERO` to `per_piece` before hashing. `pieces root = merkle(piece_roots, piece_pad)`. Outer `piece layers[pieces_root] = b"".join(piece_roots)` (unpadded, keyed by raw 32-byte root).
+Building blocks:
+
+- **Leaves:** hash each 16 KiB (`BLOCK = 16384`) block of a file with `SHA-256(block)` (final block may be shorter).
+- **`merkle(nodes, pad)`:** pads `nodes` with `pad` to the next power of two, then hashes adjacent pairs `SHA-256(left || right)` up to a 32-byte root.
+- **Constants:** `per_piece = plen // 16384`, `ZERO = bytes(32)` (32 literal zero bytes), `piece_pad = merkle([ZERO] * per_piece, ZERO)`.
+
+The file size decides what is stored:
+
+| File size | `pieces root` | Outer `piece layers[pieces_root]` |
+| --- | --- | --- |
+| `size == 0` | omit | omit |
+| `0 < size <= plen` | `merkle(leaves, ZERO)` | omit |
+| `size > plen` | `merkle(piece_roots, piece_pad)` | `b"".join(piece_roots)` |
+
+For `size > plen`, `piece_roots` has one root per piece:
+
+- **Full piece:** `merkle(piece_leaves, ZERO)`.
+- **Partial final piece:** pad its leaves with `ZERO` to `per_piece` before hashing.
+
+`piece layers` sits outside `info`. Its values are unpadded and keyed by the raw 32-byte root.
 
 ## 6. Live Test Vectors
 

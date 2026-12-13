@@ -39,6 +39,7 @@ def _process_job(
         ]
     )
     try:
+        source.ensure_public_repo(job["repoId"], job["revision"])
         state.save(job, name)
         plen = hybrid.piece_length(total)
         saved = checkpoint.load_progress(job, plen, not flag("PF_NO_BLOCK_PROOFS"), name)

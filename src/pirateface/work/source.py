@@ -15,6 +15,8 @@ import urllib.request
 
 from pirateface._internal.http import SAME_HOST_AUTH
 from pirateface._internal.http import open_request as _http_open_request
+from pirateface._internal.http import request_json as _http_request_json
+from pirateface._internal.http import user_agent as _user_agent
 from pirateface.seed import hub
 from pirateface.work.errors import WorkError, WorkUnreachable
 
@@ -30,6 +32,33 @@ MAX_CONNECTIONS = 8
 CHUNK = 1 << 20
 SPAN = 32 << 20
 _CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
+
+
+def ensure_public_repo(repo, revision):
+    """Refuse a gated or private repo before any file bytes are downloaded.
+
+    The check is unauthenticated on purpose: the worker's HF_TOKEN must never decide whether a repo
+    is refusable, so the request carries no Authorization header at all. A clean unauthenticated read
+    that reports neither gated nor private lets the stream start. Anything else -- a 4xx or 429 from
+    Hugging Face, a network failure, a body that is not an object -- means the repo could not be
+    verified, not that it is public, so that raises WorkUnreachable (transient) rather than letting
+    the bytes flow.
+    """
+    rev = urllib.parse.quote(revision or "main", safe="")
+    url = f"{HF}/api/models/{repo}/revision/{rev}"
+    headers = {"User-Agent": _user_agent()}  # never hub.headers(): no Authorization, ever
+    try:
+        _, data = _http_request_json(url, TIMEOUT, headers=headers, policy=SAME_HOST_AUTH)
+    except urllib.error.HTTPError as e:
+        raise WorkUnreachable(
+            f"could not verify {repo} is public (HTTP {e.code}); refusing to stream unverified"
+        ) from e
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError) as e:
+        raise WorkUnreachable(f"could not verify {repo} is public ({e}); refusing to stream unverified") from e
+    if not isinstance(data, dict):
+        raise WorkUnreachable(f"could not verify {repo} is public (unexpected body); refusing to stream unverified")
+    if data.get("gated") or data.get("private"):
+        raise WorkError(f"{repo} is gated or private; refusing to stream it")
 
 
 class RateLimiter:

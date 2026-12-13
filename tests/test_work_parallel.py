@@ -168,6 +168,7 @@ class ParallelWork(unittest.TestCase):
         self.enterContext(patch.object(user, "load_key", return_value="key"))
         self.enterContext(patch.object(runner.api, "trackers", return_value=self.trackers))
         self.enterContext(patch.object(proofs, "answer", return_value={}))
+        self.enterContext(patch.object(source, "ensure_public_repo"))
         lease = self.enterContext(patch.object(site, "lease", return_value=(200, self.job)))
         self.enterContext(patch.object(site, "renew", return_value=(200, {})))
         self.enterContext(patch.object(site, "release", side_effect=AssertionError("unexpected release")))

@@ -2,9 +2,9 @@
 
 ## Overview
 
-**Same files in, same infohash out.** This standard makes independent tools produce the same torrent from the same model folder.
+This standard makes independent tools produce the same torrent from the same model folder.
 
-BitTorrent does not guarantee that by itself. A torrent is identified by its infohash, a hash of its `info` dictionary. BEP 47 (padding files) and BEP 52 (BitTorrent v2) leave room for choices inside `info`, and tools differ on piece size, file order, pad file names, and layout. Two compliant tools can therefore pack the same folder into different infohashes. Peers on one infohash do not find peers on the other, so the swarm splits and each half has fewer seeders.
+A torrent is identified by its infohash, a hash of its `info` dictionary. BEP 47 (padding files) and BEP 52 (BitTorrent v2) leave room for choices inside `info`, and tools differ on piece size, file order, pad file names, and layout. Two compliant tools can therefore pack the same folder into different infohashes. Peers on one infohash do not find peers on the other, so the swarm splits and each half has fewer seeders.
 
 This standard fixes those choices:
 

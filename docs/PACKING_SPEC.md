@@ -1,6 +1,6 @@
 # Canonical Packing Standard (v1)
 
-Browse models packed with this standard on [Pirate Face](https://pirateface.co), or install the reference CLI with `uv tool install pirateface`.
+Help keep open-weight models free: install with `uv tool install pirateface` and seed with `pirateface smart-seed --budget 10GiB`.
 
 ## Overview
 
@@ -235,4 +235,4 @@ assert hashlib.sha256(enc).hexdigest() == "d32a8c1e6387e894af6f1edea849b007500cd
 
 ---
 
-Try a model from [pirateface.co](https://pirateface.co), or run `uvx -p 3.13 pirateface seed <repo>` to seed it yourself.
+Browse models on [pirateface.co](https://pirateface.co), or help keep open-weight models free with `pirateface smart-seed --budget 10GiB`.

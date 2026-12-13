@@ -1,6 +1,6 @@
 """The hybrid torrent a folder becomes, checked by the client that has to load it.
 
-    uv run --frozen python -m unittest discover -s tests -v
+    uv run --frozen python -m unittest discover -s tests -t . -p "*.py" -v
 
 Every case goes through a public entrypoint (`build`, `build_from`, `piece_length`, `files_under`, `bencode`) and
 then hands the result to libtorrent, which is what every peer will use. Nothing here patches an internal name, so

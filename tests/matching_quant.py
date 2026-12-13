@@ -1,6 +1,6 @@
 """matching_quant: which listed quant's files a folder holds, settled by the candidates' own hashes.
 
-    uv run --frozen python -m unittest discover -s tests -v
+    uv run --frozen python -m unittest discover -s tests -t . -p "*.py" -v
 
 Every case goes through the public entry point with a temporary folder of real files and a real
 hybrid.build() torrent per candidate quant; no internal helper is imported or patched. The network boundary

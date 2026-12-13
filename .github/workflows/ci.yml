@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       # No network and no cache: every case builds a temporary shards directory in a temp dir.
-      - run: uv run --frozen python -m unittest discover -s tests -v
+      - run: uv run --frozen python -m unittest discover -s tests -t . -p "*.py" -v
 
   build:
     runs-on: ubuntu-latest

@@ -1,6 +1,6 @@
 """The cached index: what a shard is allowed to say, and which build wins.
 
-    uv run --frozen python -m unittest discover -s tests -v
+    uv run --frozen python -m unittest discover -s tests -t . -p "*.py" -v
 
 A shard is untrusted input that arrives over the network and then decides where libtorrent connects. The
 tests here hold the two boundaries that matter and the build order that decides what is listed.

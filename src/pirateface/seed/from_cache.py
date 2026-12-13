@@ -18,7 +18,7 @@ from pirateface._internal.hash import sha256_file
 from pirateface._internal.regex import WEIGHT
 from pirateface.client import api, torrent
 from pirateface.config import API, SEEDS
-from pirateface.seed import clients, package, user
+from pirateface.seed import clients, hub, package, user
 from pirateface.seed.per_file.command import seed_model
 from pirateface.seed.user import SeedError
 
@@ -355,6 +355,19 @@ def seed_from_cache(per_file=True, comfyui=None):
     candidates, partial = _listings(repos, blobs, snapshots)
     for line in partial:
         print(line)
+    # A gated or private repo is never seeded from -y either: drop it with a one-line reason.
+    kept = []
+    for candidate in candidates:
+        try:
+            _, _, _, gated, private = hub.model(candidate.repo, None)
+        except Exception:
+            print(f"    Skipped {candidate.repo}: could not read it on Hugging Face")
+            continue
+        if private or gated:
+            print(f"    Skipped {candidate.repo}: {'private' if private else 'gated'} on Hugging Face")
+            continue
+        kept.append(candidate)
+    candidates = kept
     if not candidates:
         print("No complete listed torrents matched the local cache files.")
         return

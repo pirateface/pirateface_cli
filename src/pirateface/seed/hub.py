@@ -28,7 +28,7 @@ def hidden(path):
 
 
 def model(repo, revision):
-    """(commit, model card data, {path: (fingerprint, is LFS)}). Raises if Hugging Face can't say.
+    """(commit, model card data, {path: (fingerprint, is LFS)}, gated, private). Raises if Hugging Face can't say.
     Plain HTTP on purpose: huggingface_hub would answer from Pirate Face for repos only it has.
     blobs=true lists LFS hashes even for gated repos."""
     rev = urllib.parse.quote(revision or "main", safe="")
@@ -38,7 +38,22 @@ def model(repo, revision):
         for s in data.get("siblings") or []
         if not hidden(s["rfilename"])
     }
-    return data["sha"], data.get("cardData") or {}, files
+    return data["sha"], data.get("cardData") or {}, files, data.get("gated"), data.get("private")
+
+
+def gate_problem(repo, revision):
+    """A one-line reason the repo must not be packaged, seeded or submitted: None when the repo reads
+    as public, or when it cannot be read at all (the caller's tolerance for an unreadable answer then
+    applies). gated is false/"auto"/"manual", private is a bool: any truthy value counts."""
+    try:
+        _, _, _, gated, private = model(repo, revision)
+    except Exception:
+        return None
+    if private:
+        return f"{repo} is private on Hugging Face"
+    if gated:
+        return f"{repo} is gated on Hugging Face"
+    return None
 
 
 def license_problem(licenses):

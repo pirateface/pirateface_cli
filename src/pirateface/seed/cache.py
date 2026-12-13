@@ -54,13 +54,16 @@ def plan_cache():
             return Plan(status, repo, rev, snap, size, why)
 
         try:
-            _, card, remote = hub.model(repo, rev)
+            _, card, remote, gated, private = hub.model(repo, rev)
         except Exception:
             yield row(PlanStatus.SKIP, "not readable on Hugging Face (gated? set HF_TOKEN)")
             continue
-        lic = hub.license_id(card, licenses)
         size = sum((snap / p).stat().st_size for p in remote if (snap / p).exists())
         size = f"{size / 1e9:.1f} GB" if size >= 1e8 else f"{size / 1e6:.0f} MB"
+        if private or gated:
+            yield row(PlanStatus.SKIP, f"{'private' if private else 'gated'} on Hugging Face", size)
+            continue
+        lic = hub.license_id(card, licenses)
         if lic not in ids and not hub.approved_license(repo, licenses):
             yield row(PlanStatus.SKIP, f"license {lic}", size)
             continue

@@ -14,7 +14,7 @@ from pirateface._internal.regex import COMMIT_ANY, REPO_STRICT, WEIGHT
 from pirateface.client import api, torrent
 from pirateface.config import API, SEEDS
 from pirateface.index import seeding as index_seeding
-from pirateface.seed import clients, package, upgrade, user
+from pirateface.seed import clients, hub, package, upgrade, user
 from pirateface.seed.hybrid import BLOCK, ZERO, _merkle, blocks_per_piece, ceil_blocks
 from pirateface.seed.per_file.command import seed_model, update_all
 from pirateface.seed.submit.command import start_seeding, submit, submit_new
@@ -290,7 +290,14 @@ def seed(repo, folder=None, revision=None, per_file=False, threads=1):
     if answer.license_required:
         raise SeedError(f"accept the license terms at {API}/{repo}")
     if answer.not_listed:
-        src = Path(folder) if folder else local_copy(repo, revision, download=True)
+        if not folder:
+            # Refuse a gated or private repo before downloading a single byte of it.
+            reason = hub.gate_problem(repo, revision)
+            if reason:
+                raise SeedError(f"{reason}; refusing to seed it")
+            src = local_copy(repo, revision, download=True)
+        else:
+            src = Path(folder)
         submit_new(repo, src, revision or (None if folder else src.name), key, per_file=per_file, threads=threads)
     else:
         src = Path(folder) if folder else local_copy(repo, answer.entry.get("revision"), download=False)

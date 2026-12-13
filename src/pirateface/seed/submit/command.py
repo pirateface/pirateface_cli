@@ -20,7 +20,7 @@ from pirateface.seed.submit.helpers import (
     start_seeding,
 )
 from pirateface.seed.submit.payload import evidence_for, print_dry_run, request_body
-from pirateface.seed.submit.request import confirm_and_post
+from pirateface.seed.submit.request import confirm_and_post, confirm_terms
 from pirateface.seed.submit.validate import (
     check_client_version,
     check_hugging_face,
@@ -39,6 +39,7 @@ __all__ = [
     "check_web_seed",
     "choose_license",
     "confirm_and_post",
+    "confirm_terms",
     "evidence_for",
     "print_dry_run",
     "request_body",
@@ -64,9 +65,15 @@ def submit_new(
     per_file=False,
     threads=1,
 ):
-    """Package src, check it against Hugging Face (unless direct), start seeding, then submit.
+    """Package src, check it against Hugging Face (unless direct), confirm the terms, start seeding, then submit.
     A dry run stops before the torrent client and the POST, and prints what it would send."""
     check_client_version()
+    if not direct:
+        # Refuse a gated or private repo before any hashing, client add or POST: the whole flow is a
+        # redistribution of Hugging Face's bytes, and a gate on Hugging Face is a gate here.
+        reason = hub.gate_problem(repo, revision)
+        if reason:
+            raise SeedError(f"{reason}; refusing to package or submit it")
     name = name or repo.split("/")[1]
     # The shared-seeds default keeps each author in their own author--model folder (seed/package.py:seeds_folder
     # applies the same name; seed_listed reuses an old <model> folder that already holds the torrent). An
@@ -99,6 +106,8 @@ def submit_new(
             print_dry_run(body, data, v1, v2, torrent_path, answers.skipped)
             return
 
+        # Terms first: the swarm must not be seeded before the user accepted them.
+        confirm_terms(repo, lic, paths, out)
         # Seed first: a listed magnet is only useful if someone is sharing the files.
         start_seeding(repo, data, save_dir, v1, v2, name, trackers, torrent_path, wait=True, per_file=per_file)
         confirm_and_post(repo, src, key, body, lic, paths, out, torrent_path, lambda: proofs.answer(key, data, blocks))

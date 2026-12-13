@@ -32,7 +32,7 @@ def check_hugging_face(repo, revision, license, sums, licenses, answers):
     print(f"==> Checking against huggingface.co/{repo}")
     match = None
     try:
-        commit, card, remote = hub.model(repo, revision)
+        commit, card, remote, _, _ = hub.model(repo, revision)
         lfs = {p: h for p, (h, is_lfs) in remote.items() if is_lfs}
         bad = [p for p in lfs if p in sums and sums[p] != lfs[p]]
         missing = [p for p in lfs if p not in sums]

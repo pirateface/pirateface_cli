@@ -6,9 +6,9 @@ from pirateface.seed import user
 from pirateface.seed.user import SeedError
 
 
-def confirm_and_post(repo, src, key, body, lic, paths, out, torrent_path, proof=None):
-    """Ask for the submission terms, POST, and say what the answer means. proof() answers the site's block
-    challenge once the terms are accepted: the .torrent goes to the site only after yes."""
+def confirm_terms(repo, lic, paths, out):
+    """Ask for the submission terms and say what accepting them means. Must run before seeding starts:
+    a torrent shared to the swarm that is never submitted is pointless noise for the peers."""
     print(f"""
 ==> Submitting {repo} ({lic}, {len(paths)} files) to {API}. By typing yes you confirm:
     1. You have the complete files and the right to redistribute them.
@@ -19,6 +19,11 @@ def confirm_and_post(repo, src, key, body, lic, paths, out, torrent_path, proof=
     5. You agree to the Terms ({API}/terms#model-torrent-submissions) and Listing policy ({API}/policy).""")
     if not user.YES and user.ask("    Type yes: ") != "yes":
         raise SeedError(f"not submitted. Your torrent is in {out}; rerun any time")
+
+
+def confirm_and_post(repo, src, key, body, lic, paths, out, torrent_path, proof=None):
+    """POST and say what the answer means. proof() answers the site's block challenge once the terms are
+    accepted: the .torrent goes to the site only after yes."""
     if proof:
         body |= proof()
 

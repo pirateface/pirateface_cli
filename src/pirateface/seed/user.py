@@ -1,5 +1,6 @@
 """What pf seed and pf submit ask of the user: the -y flag, prompts, the account key, and the errors they stop with."""
 
+import contextlib
 import getpass
 import os
 import re
@@ -52,8 +53,15 @@ def load_key():
     if not key.startswith("pfct_"):
         raise SeedError("that doesn't look like a Pirate Face key (starts with pfct_)")
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # The key is a credential: the dir is created owner-only when the CLI creates it, and the file is
+    # forced to 0600 on every write (a pre-existing loose-mode file must not keep it). chmod is a no-op
+    # on Windows (the umask is not honored there), as the rest of the code relies on.
+    with contextlib.suppress(OSError):
+        KEY_FILE.parent.chmod(0o700)
     KEY_FILE.touch(mode=0o600)
     KEY_FILE.write_text(key + "\n")
+    with contextlib.suppress(OSError):
+        KEY_FILE.chmod(0o600)
     print(f"    Saved to {KEY_FILE}")
     return key
 

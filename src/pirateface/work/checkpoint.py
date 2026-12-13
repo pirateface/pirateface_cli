@@ -26,9 +26,14 @@ def blocks_path(name=None):
     return _path(name, "files", ".blocks")
 
 
+def files_path(name=None):
+    """Path of a lane's file-boundary progress checkpoint."""
+    return _path(name, "files")
+
+
 def clear_files(name=None):
     """Remove the saved piece checkpoint (the progress file and the block-hash sidecar). The lease is left alone."""
-    _path(name, "files").unlink(missing_ok=True)
+    files_path(name).unlink(missing_ok=True)
     blocks_path(name).unlink(missing_ok=True)
 
 
@@ -52,7 +57,7 @@ def load_progress(job, plen, proofs, name=None):
 
     A checkpoint that cannot be trusted — wrong shape, a different job, a corrupt partial, missing block
     hashes — is thrown away and the job rebuilds from scratch. Nothing here raises."""
-    path = _path(name, "files")
+    path = files_path(name)
     if not path.exists():
         return [], None
     try:
@@ -116,4 +121,4 @@ def load_progress(job, plen, proofs, name=None):
 def save_files(job, plen, proofs, done, name=None, partial=None):
     if partial is not None:
         partial = {**partial, "checksum": _partial_checksum(partial)}
-    _write(_path(name, "files"), {"job": _job_key(job, plen, proofs), "files": done, "partial": partial})
+    _write(files_path(name), {"job": _job_key(job, plen, proofs), "files": done, "partial": partial})

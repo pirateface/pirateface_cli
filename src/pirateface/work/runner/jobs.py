@@ -15,7 +15,7 @@ from pirateface.work.runner.helpers import _job_size, _said
 def _release(key, job, post=None):
     """Give the lease back, best effort: unanswered, the lease lapses on its own. Never masks the
     outcome the caller is already deciding."""
-    site.release(key, job["leaseId"], post=site.request if post is None else post)
+    site.release(key, job["leaseId"], post=post)
 
 
 def _process_job(
@@ -30,7 +30,6 @@ def _process_job(
     threads=1,
     post=None,
 ):
-    post = site.request if post is None else post
     total = _job_size(job, max_bytes)
     ui.aligned(
         [
@@ -144,7 +143,6 @@ def _work_once(
     post=None,
 ):
     """Take one new job. Returns None if none was queued, else True if listed, False if refused."""
-    post = site.request if post is None else post
     status, job = site.lease(key, name, max_bytes, post=post)
     if status == 204:
         return None
@@ -193,7 +191,6 @@ def _resume_once(
     except Oversize:
         state.clear(name)
         raise
-    post = site.request if post is None else post
     status, answer = site.renew(key, saved["leaseId"], name=name, post=post)
     if status in {401, 403, 404, 410}:
         state.clear(name, files=False)  # keep finished-file and piece checkpoints for a later lease

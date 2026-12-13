@@ -110,7 +110,7 @@ def run(args, *, post=None, sleep=None, trackers_of=None):
         sys.exit(f"error: worker {label} already has an active checkpoint lock; stop it or choose another --name")
 
 
-def _step(args, loop, key, trackers, max_bytes, max_download_rate, *, post=None):
+def _step(args, loop, key, trackers, max_bytes, max_download_rate, *, post):
     """Run one poll and turn its result into the next typed verdict. Exits via sys.exit on the failure paths
     exactly as the loop always has; the loop owns the sleep and the print."""
     backoff = loop.backoff
@@ -222,13 +222,11 @@ def _step(args, loop, key, trackers, max_bytes, max_download_rate, *, post=None)
     return Outcome(NextAction.RETRY, LoopState(None, backoff.reset()))
 
 
-def _run_locked(args, key, trackers, max_bytes, max_download_rate, *, post=None, sleep=None):
+def _run_locked(args, key, trackers, max_bytes, max_download_rate, *, post, sleep):
     try:
         pending = state.load(args.name)
     except OSError as e:
         sys.exit(f"error: {e}")
-    post = site.request if post is None else post
-    sleep = time.sleep if sleep is None else sleep
     loop = LoopState(pending=pending)
     while True:
         outcome = _step(args, loop, key, trackers, max_bytes, max_download_rate, post=post)

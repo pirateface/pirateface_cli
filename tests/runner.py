@@ -121,7 +121,7 @@ class Loop(unittest.TestCase):
         job = {"leaseId": OTHER, "repoId": "a/b", "revision": "c" * 40, "files": [{"path": "x.gguf", "size": 1}]}
         state.save(job, "t")
         checkpoint.save_files(job, 1 << 18, False, [], "t")
-        hashed = checkpoint._path("t", "files")
+        hashed = checkpoint.files_path("t")
         script = Script((410, {"error": "expired"}), (204, None))
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.drive(script, [self.args.idle])

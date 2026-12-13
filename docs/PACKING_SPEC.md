@@ -108,7 +108,7 @@ Fetch `.torrent` from `https://api.pirateface.co/api/torrents/<v1>.torrent` (`Us
 
 ### Offline verification
 
-Packing two files offline, with no network and no third-party packages, must yield fixed infohashes. The two files are `a/b` = `b"x" * 16385` (16,385 bytes; exercises a partial 16 KiB tail block) and `a.txt` = `b"hello"` (5 bytes), sorted per-component with `a/b` before `a.txt`, under folder basename `golden` as the root name and a 256 KiB piece length. The 442-byte bencoded `info` must hash to btih `d43217e5af66216a8e48ce8c10d05fd9d2aa1909` (SHA-1) and btmh `d32a8c1e6387e894af6f1edea849b007500cd690e549a847f52abc1355b2df98` (SHA-256), matching `seed/hybrid.py` byte-for-byte.
+Here is a demonstration of an offline packer matching the reference builder byte-for-byte. Packing `a/b` = `b"x" * 16385` and `a.txt` = `b"hello"` under root name `golden` produces a 442-byte canonical `info` with the `btih` and `btmh` asserted below.
 
 ```python
 import hashlib

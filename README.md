@@ -32,7 +32,8 @@ pf seed --comfyui DIR       # also hash ComfyUI weight files, matched by content
 pf seed --upgrade [repo]    # relist v1 torrents as hybrid v1+v2 (per-file swarms); or switch to replacements
 pf seed --update-trackers   # add your seeding tracker to torrents already seeding
 pf seed --per-file          # one swarm per shared file (1 MiB+), on by default (--no-per-file to turn off)
-pf smart-seed --budget 200G # download and seed the most-needed model files, in a dedicated folder
+pf seed smart --budget 200G # download and seed the most-needed model files, in a dedicated folder
+                        # (pf smart-seed --budget 200G is the same command)
 pf submit --repo org/model FOLDER  # package and submit a folder (--dry-run to preview; still writes the output folder)
 pf work                    # build torrents for queued model requests, streamed from Hugging Face
 pf restore PATH            # upload .torrent files to fix a listing whose magnet stalls

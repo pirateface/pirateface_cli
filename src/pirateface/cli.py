@@ -66,6 +66,45 @@ def _fleet_budget(value):
         raise argparse.ArgumentTypeError(str(e)) from None
 
 
+_SMART_SEED_DESCRIPTION = (
+    "Smart Seeding pledges a disk budget. The node downloads the individual model files the network "
+    "needs most -- ranked by scarcity and demand -- into a dedicated folder, and seeds them from there. It "
+    "re-checks the plan about every 45 minutes and evicts only the files the plan names, and only when "
+    "higher-priority files need the space. Files are only ever placed inside the Smart Seeding directory; user "
+    "download folders are never touched. Keeps running to keep seeding; Ctrl-C stops it."
+)
+
+
+def _add_smart_seed_options(fl):
+    """The --budget/--dir/--max-down/--max-up options, shared by pf smart-seed and pf seed smart."""
+    fl.add_argument(
+        "--budget",
+        required=True,
+        type=_fleet_budget,
+        metavar="SIZE",
+        help="disk space to pledge: a size like 200G or 1.5T (binary units), or a whole number of bytes",
+    )
+    fl.add_argument(
+        "--dir",
+        metavar="PATH",
+        help="the Smart Seeding directory (default: a fleet subdirectory of the CLI's cache directory)",
+    )
+    fl.add_argument(
+        "--max-down",
+        dest="max_down",
+        type=_swarm_rate,
+        metavar="MB/s",
+        help="cap Smart Seeding's download at this many decimal MB/s (default: unlimited)",
+    )
+    fl.add_argument(
+        "--max-up",
+        dest="max_up",
+        type=_swarm_rate,
+        metavar="MB/s",
+        help="cap Smart Seeding's upload at this many decimal MB/s (default: unlimited)",
+    )
+
+
 def _hashing_threads(value):
     """--hashing-threads at parse time, so an unusable value stops every pf seed/submit mode before any work."""
     from pirateface.seed.submit.helpers import MAX_HASHING_THREADS
@@ -145,6 +184,21 @@ def main():
 
 
 def _main():
+    argv = sys.argv[1:]
+    if len(argv) >= 2 and argv[0] == "seed" and argv[1] == "smart":
+        # pf seed smart is the same command as pf smart-seed, under a new name: share the options.
+        parser = argparse.ArgumentParser(
+            prog="pf seed smart",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            description=_SMART_SEED_DESCRIPTION,
+        )
+        _add_smart_seed_options(parser)
+        args = parser.parse_args(argv[2:])
+        args.cmd = "smart-seed"
+        from pirateface import fleet
+
+        return fleet.run(args)
+
     p = argparse.ArgumentParser(
         prog="pf",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -156,7 +210,7 @@ def _main():
             "  pf seed --update-per-file    per-file swarms for what you already seed\n"
             "  pf seed --upgrade org/model  v1 only becomes hybrid v1+v2\n"
             "  pf work --once               one queued model, from Hugging Face\n"
-            "  pf smart-seed --budget SIZE  pledge disk space; auto-rotate the most-needed model files\n"
+            "  pf seed smart --budget SIZE  (pf smart-seed)  pledge disk space; auto-rotate the most-needed model files\n"
             "  pf restore PATH              put a .torrent back on a listing\n"
             "  pf index [--sync|--add]      show the cached index, mirror it, or add it to qBittorrent\n"
             "  pf keep publish|resolve      a magnet pointer on the DHT, found by repo id\n"
@@ -353,38 +407,10 @@ def _main():
     fl = sub.add_parser(
         "smart-seed",
         help="pledge a disk budget; download and seed the most-needed model files",
-        description="Smart Seeding pledges a disk budget. The node downloads the individual model files the network "
-        "needs most -- ranked by scarcity and demand -- into a dedicated folder, and seeds them from there. It "
-        "re-checks the plan about every 45 minutes and evicts only the files the plan names, and only when "
-        "higher-priority files need the space. Files are only ever placed inside the Smart Seeding directory; user "
-        "download folders are never touched. Keeps running to keep seeding; Ctrl-C stops it.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=_SMART_SEED_DESCRIPTION,
     )
-    fl.add_argument(
-        "--budget",
-        required=True,
-        type=_fleet_budget,
-        metavar="SIZE",
-        help="disk space to pledge: a size like 200G or 1.5T (binary units), or a whole number of bytes",
-    )
-    fl.add_argument(
-        "--dir",
-        metavar="PATH",
-        help="the Smart Seeding directory (default: a fleet subdirectory of the CLI's cache directory)",
-    )
-    fl.add_argument(
-        "--max-down",
-        dest="max_down",
-        type=_swarm_rate,
-        metavar="MB/s",
-        help="cap Smart Seeding's download at this many decimal MB/s (default: unlimited)",
-    )
-    fl.add_argument(
-        "--max-up",
-        dest="max_up",
-        type=_swarm_rate,
-        metavar="MB/s",
-        help="cap Smart Seeding's upload at this many decimal MB/s (default: unlimited)",
-    )
+    _add_smart_seed_options(fl)
     r = sub.add_parser(
         "restore",
         help="put a missing .torrent back on a listing",

@@ -1,6 +1,6 @@
-# PirateFace Canonical Packing Standard (v1)
+# Canonical Packing Standard (v1)
 
-Normative rules to pack a model folder into a hybrid (BitTorrent v1 + v2, BEP 52) `.torrent` with an `info` dictionary byte-identical to `pirateface_cli` (`e1c7dcc`), producing matching v1 (`btih`) and v2 (`btmh`) infohashes.
+Normative rules to pack a model folder into a hybrid (BitTorrent v1 + v2, BEP 52) `.torrent` with an `info` dictionary byte-identical to the reference hybrid builder (`seed/hybrid.py` @ `e1c7dcc`), producing matching v1 (`btih`) and v2 (`btmh`) infohashes.
 
 ## 1. Bencoding, `info` Keys, and Infohashes
 

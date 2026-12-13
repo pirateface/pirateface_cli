@@ -149,6 +149,21 @@ def _direct(url, resp, headers):
     return final, headers
 
 
+def _discover(url, headers, path, offset, expected_size, pause):
+    """(direct CDN URL and headers, file length) from a probe request for the first span."""
+    if expected_size is not None and offset >= expected_size:
+        return (url, headers), expected_size
+    resp, length = _open(url, headers, path, offset, offset + SPAN - 1, TIMEOUT, pause)
+    resp.close()
+    return _direct(url, resp, headers), length
+
+
+def _span_ranges(offset, length):
+    """Yield (start, end) inclusive byte ranges of SPAN-sized pieces covering offset..length."""
+    for start in range(offset, length, SPAN):
+        yield start, min(start + SPAN, length) - 1
+
+
 class Stream:
     """One file. read(n) returns exactly n bytes until the end (the builder hashes each read as one
     16 KiB leaf), hashes what it returns, and reports the total when it ends. connections threads fetch it as
@@ -173,12 +188,8 @@ class Stream:
         self.sha, self.size, self.ended = sha or hashlib.sha256(), offset, False
         self.expected = expected_size
         self._stop = threading.Event()
-        self._direct, self.length = (url, headers), expected_size
-        if expected_size is None or offset < expected_size:
-            resp, self.length = _open(url, headers, path, offset, offset + SPAN - 1, TIMEOUT, self._pause)
-            resp.close()
-            self._direct = _direct(url, resp, headers)
-        self._spans = iter([(a, min(a + SPAN, self.length) - 1) for a in range(offset, self.length, SPAN)])
+        self._direct, self.length = _discover(url, headers, path, offset, expected_size, self._pause)
+        self._spans = _span_ranges(offset, self.length)
         self._pool = concurrent.futures.ThreadPoolExecutor(connections, thread_name_prefix="pf-fetch")
         self._ahead = collections.deque()
         for _ in range(connections):
@@ -226,14 +237,18 @@ class Stream:
                     drops = 0
                     self._throttle(len(part))
                     continue
-                resp.close()
-                resp = None
                 drops += 1
-                self._after_drop(drops, error)
+                self._reopen(resp, error, drops)
+                resp = None
         finally:
             if resp is not None:
                 resp.close()
         return bytes(buf)
+
+    def _reopen(self, resp, error, drops):
+        """Close a response that ended early and back off before the next connection."""
+        resp.close()
+        self._after_drop(drops, error)
 
     def _throttle(self, count):
         if self.rate_limiter is not None:
@@ -260,10 +275,8 @@ class Stream:
             self._error = e
             raise
 
-    def read(self, n):
-        if self._error is not None:
-            raise self._error
-        buf = bytearray()
+    def _fill(self, buf, n):
+        """Append up to n bytes from fetched spans into buf, stopping at the end of the file."""
         while len(buf) < n:
             if self._at == len(self._chunk):
                 self._chunk, self._at = self._next_chunk(), 0
@@ -273,17 +286,30 @@ class Stream:
             take = min(n - len(buf), len(self._chunk) - self._at)
             buf += memoryview(self._chunk)[self._at : self._at + take]
             self._at += take
+
+    def _account(self, buf):
+        """Record delivered bytes, or finish the file once a read returns no bytes."""
         if buf:
             self.size += len(buf)
             self.sha.update(buf)
             self.on_read(len(buf))
         elif not self.ended:
-            if self.expected is not None and self.size < self.expected:
-                raise WorkError(
-                    f"{self.path}: short read from Hugging Face: expected {self.expected} bytes, got {self.size}"
-                )
-            self.ended = True
-            self.on_end(self.path, self.sha.hexdigest(), self.size)
+            self._finish()
+
+    def _finish(self):
+        if self.expected is not None and self.size < self.expected:
+            raise WorkError(
+                f"{self.path}: short read from Hugging Face: expected {self.expected} bytes, got {self.size}"
+            )
+        self.ended = True
+        self.on_end(self.path, self.sha.hexdigest(), self.size)
+
+    def read(self, n):
+        if self._error is not None:
+            raise self._error
+        buf = bytearray()
+        self._fill(buf, n)
+        self._account(buf)
         return bytes(buf)
 
 

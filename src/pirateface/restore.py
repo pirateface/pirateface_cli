@@ -100,6 +100,16 @@ def run(args):
     files = _collect(args.paths)
     if not files:
         sys.exit("error: no .torrent files found")
+    print(f"==> pf restore: {len(files)} .torrent file(s) will be uploaded to Pirate Face:")
+    for p in files:
+        print(f"    {p.name}")
+    if not user.YES:
+        try:
+            answer = user.ask("    Type yes to upload: ")
+        except user.SeedError as e:
+            sys.exit(f"error: {e}")
+        if answer.lower() not in ("yes", "y"):
+            sys.exit("aborted: nothing was uploaded")
     try:
         key = user.load_key()
     except user.SeedError as e:

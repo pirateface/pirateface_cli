@@ -37,7 +37,7 @@ pf seed --budget 200G       # download and seed the most-needed model files, in 
 pf submit --repo org/model FOLDER  # package and submit a folder (--dry-run to preview; still writes the output folder)
 pf work                    # build torrents for queued model requests, streamed from Hugging Face
 pf work --hashing-threads 3  # stream and hash up to three files of the same model at once
-pf restore PATH            # upload .torrent files to fix a listing whose magnet stalls
+pf restore PATH            # upload .torrent files to fix a listing whose magnet stalls (prompts first; -y skips the prompt)
 pf index [--sync]          # the cached magnet index: what it holds, and mirror the newest build
 pf find-model FILE         # which listed models hold this file (sha256)
 pf keep publish|resolve    # a model's magnet on the DHT, found by its repo id

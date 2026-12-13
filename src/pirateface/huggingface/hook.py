@@ -35,22 +35,30 @@ def install(file_download):
 
     @functools.wraps(original)
     def patched(*args, **kwargs):
-        bound = signature.bind(*args, **kwargs).arguments
-        dest = Path(bound["destination_path"])
-        if dest.exists() and not bound.get("force_download"):
+        try:
+            bound = signature.bind(*args, **kwargs).arguments
+            dest = Path(bound["destination_path"])
+            if dest.exists() and not bound.get("force_download"):
+                return original(*args, **kwargs)
+            name = bound["filename"]
+            etag = bound["etag"]
+        except Exception:
+            # A huggingface_hub update renamed or dropped these arguments: let the original call raise,
+            # never let the hook itself break the download.
             return original(*args, **kwargs)
-        name = bound["filename"]
         if config.flag("PF_HF_FIRST"):
             try:
                 return original(*args, **kwargs)
-            except Exception:
+            except Exception as e:
+                if _auth_failure(e):
+                    raise
                 log(f"{name}: Hugging Face failed; the file is coming from the swarm")
                 with contextlib.suppress(Exception):
-                    if _from_torrent(name, bound["etag"], dest):
+                    if _from_torrent(name, etag, dest):
                         return None
                 raise
         try:
-            if _from_torrent(name, bound["etag"], dest):
+            if _from_torrent(name, etag, dest):
                 return None
         except torrent.Unavailable as e:
             ui.from_hf(name, str(e) or None)
@@ -73,6 +81,22 @@ def _hide_token_nag():
         _http._WARNED_TOPICS.add("unauthenticated")
     except (ImportError, AttributeError):
         pass
+
+
+def _auth_failure(error):
+    """True only for an HF 401 on a request that carried a credential: a wrong or expired token, not a
+    "not found" answer (which is what a tokenless 401 is). The swarm is never asked about such a repo."""
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is None:
+        status = getattr(error, "status_code", None)
+    if status != 401:
+        return False
+    request = getattr(response, "request", None)
+    headers = getattr(request, "headers", None)
+    if not headers:
+        return False
+    return any(str(k).lower() == "authorization" for k in headers)
 
 
 def _remember_repo(outer):

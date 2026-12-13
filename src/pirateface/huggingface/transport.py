@@ -68,7 +68,11 @@ def _wrap(http):
                 raise
             # Hugging Face says "repository not found" as a 401 (no token) or 404 RepositoryNotFound (with one):
             # an answer, so only a repo only Pirate Face has is answered. A 5xx or 408 is no answer at all.
+            # A 401 on a request that carried a credential is an auth failure, not "not found": the repo id
+            # is never sent to Pirate Face for it.
+            authenticated = request.headers.get("Authorization") is not None
             missing = response.status_code == 401 or response.headers.get("X-Error-Code") == "RepositoryNotFound"
+            missing = missing and not (response.status_code == 401 and authenticated)
             down = response.status_code == 408 or response.status_code >= 500
             find = listing if down else api.pf_only if missing else None
             if raw_path and find and (answered := self._answer(request, raw_path, find)):

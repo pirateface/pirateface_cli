@@ -160,3 +160,71 @@ for v1, v2 in VECTORS:
     assert hashlib.sha1(info).hexdigest() == v1 and hashlib.sha256(info).hexdigest() == v2
 print("OK")
 ```
+
+### From-scratch golden vector
+
+Two files, built offline with no network and no third-party packages:
+
+- `a/b` = `b"x" * 16385` (16,385 bytes; exercises a partial 16 KiB tail block)
+- `a.txt` = `b"hello"` (5 bytes)
+
+Per-component sort orders `a/b` before `a.txt`. Piece length is 256 KiB (`2**18`), so the padded v1 stream is `16385 + 245759 + 5 + 262139 = 524288` bytes (2 pieces), giving indexed pads `.pad/1-245759` and `.pad/2-262139`. With folder basename `golden` as the root `name`, the expected infohashes of the 6-key `info` dict (`file tree`, `files`, `meta version: 2`, `name`, `piece length`, `pieces`) are:
+
+- btih (`SHA-1(bencode(info))`): `d43217e5af66216a8e48ce8c10d05fd9d2aa1909`
+- btmh (`SHA-256(bencode(info))`): `d32a8c1e6387e894af6f1edea849b007500cd690e549a847f52abc1355b2df98`
+- bencoded `info` length: 442 bytes
+
+Any independent implementation that packs these two files from scratch (offline, stdlib only) must land on the exact same two infohashes. The reference builder computes the same hashes from the same payloads, verified byte-identical against `bencode(info)` from `hybrid.build()`.
+
+```python
+import hashlib
+
+FILES = [(["a", "b"], b"x" * 16385), (["a.txt"], b"hello")]
+NAME = "golden"
+PLEN = 256 * 1024
+BLOCK = 16384
+ZERO = b"\x00" * 32
+
+
+def merkle(leaves, pad):
+    n = 1
+    while n < len(leaves):
+        n *= 2
+    layer = leaves + [pad] * (n - len(leaves))
+    while len(layer) > 1:
+        layer = [hashlib.sha256(layer[i] + layer[i + 1]).digest() for i in range(0, len(layer), 2)]
+    return layer[0]
+
+
+def bencode(x):
+    if isinstance(x, int):
+        return b"i%de" % x
+    if isinstance(x, str):
+        x = x.encode()
+    if isinstance(x, bytes):
+        return b"%d:%s" % (len(x), x)
+    if isinstance(x, list):
+        return b"l" + b"".join(map(bencode, x)) + b"e"
+    return b"d" + b"".join(bencode(k) + bencode(x[k]) for k in sorted(x)) + b"e"
+
+
+stream, files, tree = b"", [], {}
+for idx, (parts, data) in enumerate(FILES, start=1):
+    leaves = [hashlib.sha256(data[i : i + BLOCK]).digest() for i in range(0, len(data), BLOCK)]
+    root = merkle(leaves, ZERO)
+    node = tree
+    for p in parts:
+        node = node.setdefault(p, {})
+    node[""] = {"length": len(data), "pieces root": root}
+    files.append({"length": len(data), "path": parts})
+    pad = -len(data) % PLEN
+    stream += data + b"\x00" * pad
+    if pad:
+        files.append({"attr": "p", "length": pad, "path": [".pad", f"{idx}-{pad}"]})
+
+pieces = b"".join(hashlib.sha1(stream[i : i + PLEN]).digest() for i in range(0, len(stream), PLEN))
+info = {"file tree": tree, "files": files, "meta version": 2, "name": NAME, "piece length": PLEN, "pieces": pieces}
+enc = bencode(info)
+assert hashlib.sha1(enc).hexdigest() == "d43217e5af66216a8e48ce8c10d05fd9d2aa1909"
+assert hashlib.sha256(enc).hexdigest() == "d32a8c1e6387e894af6f1edea849b007500cd690e549a847f52abc1355b2df98"
+```

@@ -19,7 +19,7 @@ This standard fixes those choices:
 
 ## 1. Bencoding, `info` Keys, and Infohashes
 
-This section fixes how `info` is turned into bytes and hashed. Both infohashes cover those exact bytes, so one extra key or one key out of order gives a different torrent.
+This section fixes how `info` is turned into bytes and hashed. Both infohashes cover those exact bytes, so any change gives a different torrent.
 
 ### Canonical bencoding
 
@@ -52,14 +52,12 @@ Fields outside `info` (`announce`, `announce-list`, `piece layers`, `url-list`) 
 
 ## 2. Root `name` and Multi-File Layout
 
-This section fixes the root name and the torrent shape. Both are inside `info`, so `model` versus `author--model`, or single-file versus multi-file layout, splits the swarm even when the file contents match.
+This section fixes the root name and the torrent shape. Both are inside `info`, so changing either changes both infohashes.
 
 - `info.name` is the folder or repo basename (for `author/model`, `model`, never `author--model`).
 - Hybrid torrents (`meta version: 2`) always use multi-file layout (`files` + `file tree`, never root `length`), even with 1 file.
 
 ## 3. File Selection and Sort Order
-
-One extra dotfile, or two files swapped, changes both infohashes.
 
 ### File selection
 
@@ -118,7 +116,7 @@ def piece_length(total_size):
 
 ## 5. BEP 47 Padding and BEP 52 Merkle Trees
 
-This section fixes how file contents become hashes: v1 hashes one padded stream of all files, and v2 hashes each file on its own. Pad names, pad sizes, and merkle roots all sit inside `info`, so any disagreement here changes both infohashes.
+This section fixes how file contents become hashes: v1 hashes one padded stream of all files, and v2 hashes each file on its own. These values sit inside `info`, so any disagreement changes both infohashes.
 
 Below, `plen` is the piece length from Section 4 and `size` is the real file size in bytes.
 

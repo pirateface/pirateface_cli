@@ -15,8 +15,6 @@ This standard fixes those choices:
 - **v2 hashes:** each non-empty file gets a BEP 52 merkle root built from 16 KiB blocks.
 - **`info` dictionary:** exactly six keys, hashed once with SHA-1 (v1, `btih`) and once with SHA-256 (v2, `btmh`).
 
-Sections 1 to 5 are the normative rules. Section 6 has test vectors to check an implementation against.
-
 **Conformance target:** the `info` dictionary must be byte-identical to the output of the reference hybrid builder (`seed/hybrid.py` @ `e1c7dcc`), which gives matching v1 and v2 infohashes.
 
 ## 1. Bencoding, `info` Keys, and Infohashes
@@ -61,7 +59,7 @@ This section fixes the root name and the torrent shape. Both are inside `info`, 
 
 ## 3. File Selection and Sort Order
 
-This section fixes which files go in and in what order. One extra dotfile, or two files swapped, changes both infohashes.
+One extra dotfile, or two files swapped, changes both infohashes.
 
 ### File selection
 
@@ -181,7 +179,7 @@ Fetch `.torrent` from `https://api.pirateface.co/api/torrents/<v1>.torrent` (`Us
 
 ### Offline verification
 
-Here is a demonstration of an offline packer matching the reference builder byte-for-byte. Packing `a/b` = `b"x" * 16385` and `a.txt` = `b"hello"` under root name `golden` produces a 442-byte canonical `info` with the `btih` and `btmh` asserted below.
+Packing `a/b` = `b"x" * 16385` and `a.txt` = `b"hello"` under root name `golden` produces a 442-byte canonical `info` with the `btih` and `btmh` asserted below.
 
 ```python
 import hashlib

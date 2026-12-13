@@ -35,6 +35,13 @@ def _get_session():
             "min_announce_interval": 60,
             # The session destructor waits on UPnP unmapping the router port, which can take 20s+ and outlast Ctrl-C.
             "enable_upnp": False,
+            # Bound the session's anonymous heap: multi-gigabyte models use 64 MiB pieces whose in-flight
+            # partial buffers and queued writes otherwise pile up across a long-running Smart Seeding fleet.
+            "cache_size": 1024,  # 16 MiB of 16 KiB blocks
+            "cache_size_volatile": 128,
+            "max_out_request_queue": 250,
+            "max_queued_disk_bytes": 64 * 1024 * 1024,
+            "send_buffer_watermark": 256 * 1024,
         }
         # Only when asked for: 0 leaves libtorrent's own unlimited default in place.
         if config.SWARM_NO_UPLOAD:

@@ -3,12 +3,13 @@ directory. Each model's torrent is added to the shared libtorrent session with t
 pointed at the Smart Seeding directory, only the plan's selected files are prioritised, and the handle stays
 open so the session seeds what was downloaded."""
 
+import contextlib
 import re
 
 import libtorrent as lt
 
 from pirateface import config, ui
-from pirateface.client import alerts
+from pirateface.client import alerts, api
 from pirateface.client.files import Unsafe, _file_index, files_in
 from pirateface.client.torrent.helpers import _pieces_for, _wait_until
 from pirateface.client.torrent.session import _get_session
@@ -31,6 +32,24 @@ def _magnet(infohash):
     raise FetchError(f"{infohash} is not a v1 (40-hex) or v2 (64-hex) infohash")
 
 
+def _torrent_params(model):
+    """Add-torrent params for one plan model: the site's public trackers, plus the site's .torrent when
+    it is listed there so the commit-pinned web seed and file list are known without waiting on a peer."""
+    atp = lt.parse_magnet_uri(_magnet(model.infohash))
+    atp.trackers = list(api.TRACKERS)
+    try:
+        data = api.torrent_file(model.repo_id)
+    except api.Unreachable:
+        data = None
+    if data:
+        with contextlib.suppress(RuntimeError):
+            ti = lt.torrent_info(data)
+            hashes = ti.info_hashes()
+            if str(hashes.v1) == model.infohash or (hashes.has_v2() and str(hashes.v2) == model.infohash):
+                atp.ti = ti
+    return atp
+
+
 def fetch_model(model, files, fleet_dir, handles):
     """Download the model's selected files into the Smart Seeding directory; the shared session seeds them from
     there. `handles` maps infohash to the open handle, so several models on one swarm share it. Returns
@@ -39,7 +58,7 @@ def fetch_model(model, files, fleet_dir, handles):
     libtorrent, not rewritten, and a mid-download failure carries the files that did arrive."""
     h = handles.get(model.infohash)
     if h is None:
-        atp = lt.parse_magnet_uri(_magnet(model.infohash))
+        atp = _torrent_params(model)
         atp.save_path = str(fleet_dir)
         atp.flags |= lt.torrent_flags.default_dont_download
         h = _get_session().add_torrent(atp)
@@ -79,7 +98,12 @@ def fetch_model(model, files, fleet_dir, handles):
         _wait_download(h, ti, indices, total)
     except (RuntimeError, TimeoutError) as e:
         # A stall or an error mid-download: whatever is already whole stays on disk and is recorded, so
-        # the next attempt re-checks it instead of starting over.
+        # the next attempt re-checks it instead of starting over. Unprioritize the rest first: a stalled
+        # handle left at priority 4 keeps requesting and buffering partial pieces in anonymous RAM across
+        # plan rotations.
+        with contextlib.suppress(Exception):
+            h.prioritize_files([0] * ti.num_files())
+            h.prioritize_pieces([0] * ti.num_pieces())
         progress = h.file_progress(lt.torrent_handle.piece_granularity)
         placed = tuple(file for file, i in pairs if progress[i] >= ti.files().file_size(i))
         error = FetchError(f"{model.repo_id}: {e}; {len(placed)} of {len(pairs)} files are on disk")

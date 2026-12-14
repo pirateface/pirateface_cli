@@ -4,6 +4,7 @@ import contextlib
 import sys
 
 from pirateface import ui
+from pirateface._internal.skip import kept_files
 from pirateface.config import API, flag
 from pirateface.seed import hybrid, proofs, user
 from pirateface.work import build, checkpoint, site, source, state
@@ -30,16 +31,21 @@ def _process_job(
     threads=1,
     post=None,
 ):
+    files = kept_files(job["files"])
+    skipped = len(job["files"]) - len(files)
+    job = {**job, "files": files}
     total = _job_size(job, max_bytes)
     ui.aligned(
         [
             ("revision", job["revision"][:12]),
-            ("files", str(len(job["files"]))),
+            ("files", str(len(files)) + (f" (skipped {skipped})" if skipped else "")),
             ("size", ui.gb(total)),
             ("leased", job["repoId"]),
         ]
     )
     try:
+        if not files:
+            raise WorkError(f"{job['repoId']}: every leased file is excluded from the torrent; nothing to build")
         source.ensure_public_repo(job["repoId"], job["revision"])
         state.save(job, name)
         plen = hybrid.piece_length(total)
@@ -186,6 +192,7 @@ def _resume_once(
     post=None,
 ):
     """Renew and process the saved job. Returns None if the saved lease expired."""
+    saved = {**saved, "job": {**saved["job"], "files": kept_files(saved["job"]["files"])}}
     try:
         _job_size(saved["job"], max_bytes)
     except Oversize:

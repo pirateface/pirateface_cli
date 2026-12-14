@@ -4,6 +4,7 @@ import threading
 import time
 
 from pirateface import ui
+from pirateface._internal.skip import kept_files
 from pirateface.seed import hybrid
 from pirateface.work import checkpoint, source
 from pirateface.work.errors import WorkError, WorkUnreachable
@@ -85,6 +86,9 @@ def build(
     threads=1,
 ):
     """Stream a job with piece checkpoints or file-boundary checkpoints."""
+    job = {**job, "files": kept_files(job["files"])}
+    if not job["files"]:
+        raise WorkError(f"{job['repoId']}: every leased file is excluded from the torrent; nothing to build")
     repo, revision = job["repoId"], job["revision"]
     files = checkpoint.sorted_files(job["files"])
     total = sum(f["size"] for f in files)

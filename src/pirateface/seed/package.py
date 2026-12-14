@@ -2,18 +2,15 @@
 
 import contextlib
 import os
-import re
 import urllib.parse
 from pathlib import Path
 
 import libtorrent as lt
 
 from pirateface._internal.folders import repo_folder
+from pirateface._internal.skip import is_skipped_dir, is_skipped_path
 from pirateface.config import SEEDS
 from pirateface.listing import listing_problems, unsafe_path
-
-# Hidden paths (.git, .cache, .env), keys and partial downloads stay out of the torrent.
-SKIP = re.compile(r"(^|/)(\.|__pycache__/|id_rsa)|\.(pem|key|incomplete|lock|part)$")
 
 HF_HUB = ("models--", "datasets--", "spaces--")
 
@@ -149,7 +146,7 @@ def stage(src, dest):
                     kept.append(n)
                     continue
                 dir_rel = p.relative_to(src).as_posix()
-                if SKIP.search(dir_rel + "/"):
+                if is_skipped_dir(dir_rel):
                     continue  # a skipped tree: left out, not refused
                 raise LinkError(f"{p} links outside the model folder: {p.resolve()}")
             kept.append(n)
@@ -157,7 +154,7 @@ def stage(src, dest):
         for n in names:
             full = Path(d, n)
             rel = full.relative_to(src).as_posix()
-            if SKIP.search(rel):
+            if is_skipped_path(rel):
                 skipped.append(rel)
                 continue  # a skipped file: left out, not refused
             if (full.is_symlink() or _is_junction(full)) and not _allowed_link(full.resolve(), src_root):

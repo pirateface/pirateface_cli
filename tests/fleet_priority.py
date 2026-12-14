@@ -1,4 +1,13 @@
-"""A lower-priority fetch must not evict a completed higher-priority holding."""
+"""A lower-priority fetch must not evict a completed higher-priority holding.
+
+    uv run --frozen python -m unittest discover -s tests -t . -p "*.py" -v
+
+Every case goes through the public entry point `pirateface.fleet.apply.decide`, a pure function over
+Plan/HeldFile records: no disk state is patched or stubbed, and the plan and held entries are built by hand.
+
+What a mistake in this file costs: evicting a completed higher-priority holding to make room for a lower-priority
+fetch, and losing a seeded file that must stay.
+"""
 
 import tempfile
 import unittest

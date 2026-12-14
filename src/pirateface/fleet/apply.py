@@ -70,8 +70,9 @@ def decide(plan, held, budget_bytes, fleet_dir):
                     (model.repo_id, file.path, f"needs {need} bytes and only {left} are left in the budget")
                 )
                 continue
-            for entry in evicting:
-                evict_pool.remove(entry)
+            if evicting:
+                evicted = {id(entry) for entry in evicting}
+                evict_pool = [entry for entry in evict_pool if id(entry) not in evicted]
             decision.evictions.extend(evicting)
             occupied = room + need
             fitting.append(file)

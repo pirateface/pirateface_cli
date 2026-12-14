@@ -16,7 +16,7 @@ def _temp_dest(dest):
     """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{uuid.uuid4().hex}.part")
+    tmp = dest.with_name(f".{uuid.uuid4().hex}.part")
     try:
         yield tmp
         tmp.replace(dest)

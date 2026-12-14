@@ -46,7 +46,7 @@ def decide(plan, held, budget_bytes, fleet_dir):
         ranks[model.infohash] = rank
         ranks[model.repo_id] = rank
     evict_pool.sort(key=lambda entry: ranks.get(entry.infohash, ranks.get(entry.repo_id, len(ranks))), reverse=True)
-    for model in plan.models:
+    for rank, model in enumerate(plan.models):
         fitting = []
         for file in model.files:
             if (model.infohash, file.path) in held_keys:
@@ -56,19 +56,22 @@ def decide(plan, held, budget_bytes, fleet_dir):
             # skipped without taking anything held down with it.
             evicting = []
             room = occupied
-            pool_index = 0
-            while pool_index < len(evict_pool) and room + need > budget_bytes:
-                entry = evict_pool[pool_index]
+            for entry in evict_pool:
+                if room + need <= budget_bytes:
+                    break
+                # Complete files at this priority or higher must remain seeded.
+                if not entry.partial and ranks.get(entry.infohash, ranks.get(entry.repo_id, len(ranks))) <= rank:
+                    continue
                 evicting.append(entry)
                 room -= entry.size_bytes
-                pool_index += 1
             if room + need > budget_bytes:
                 left = max(budget_bytes - occupied, 0)
                 decision.skipped.append(
                     (model.repo_id, file.path, f"needs {need} bytes and only {left} are left in the budget")
                 )
                 continue
-            del evict_pool[:pool_index]
+            for entry in evicting:
+                evict_pool.remove(entry)
             decision.evictions.extend(evicting)
             occupied = room + need
             fitting.append(file)

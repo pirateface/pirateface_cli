@@ -1,4 +1,4 @@
-# Canonical Packing Standard (v1)
+# Packing Standard
 
 Help keep open-weight models free: install with `uv tool install pirateface` and seed with `pirateface seed --budget 10GiB`.
 

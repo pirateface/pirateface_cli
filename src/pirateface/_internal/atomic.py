@@ -2,20 +2,21 @@
 
 import os
 import shutil
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
 
 @contextmanager
 def _temp_dest(dest):
-    """Yield the temp file path for dest (same folder, pid-named); replace it with dest on success.
+    """Yield the temp file path for dest (same folder, unique per write); replace it with dest on success.
 
     Any failure before the rename removes the temp file, so a crash or a full disk leaves no half-written
     file behind.
     """
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{uuid.uuid4().hex}.part")
     try:
         yield tmp
         tmp.replace(dest)
@@ -42,7 +43,7 @@ def write_bytes(path, data, mode=None):
 def copy_file(src, dest):
     """Copy a file into place atomically: a temp file in dest's folder, then a rename.
 
-    The temp name carries the pid, so concurrent copies cannot share one; a failure removes the temp file,
+    The temp name is unique per call, so concurrent copies cannot share one; a failure removes the temp file,
     so a crash or a full disk leaves no half-written file behind.
     """
     with _temp_dest(dest) as tmp:

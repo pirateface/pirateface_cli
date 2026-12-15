@@ -22,10 +22,11 @@ from pirateface import ui
 from pirateface._internal.files import size_matches
 from pirateface._internal.folders import packing_name, repo_folder
 from pirateface._internal.key import read_key
+from pirateface._internal.regex import REPO_STRICT
 from pirateface.client import api, torrent
 from pirateface.client.files import PAD_DIR
 from pirateface.config import API
-from pirateface.listing import unsafe_path
+from pirateface.listing import collisions, unsafe_path
 from pirateface.seed import clients, package, user
 from pirateface.seed.upgrade.models import MAX_PROBLEMS
 from pirateface.seed.user import SeedError
@@ -93,11 +94,23 @@ def _expected_v11_name_ok(repo, new_name, status):
     return new_name.startswith(prefix) and len(new_name) == len(prefix) + 12 and _is_v11_name(new_name)
 
 
+def _is_already_v11(old_v1, status):
+    """True when old_v1 itself is already a Packing Standard v1.1 torrent according to status."""
+    explicit = _explicit_v11_infohash(status)
+    if explicit and explicit == old_v1:
+        return True
+    if isinstance(status, dict) and status.get("servedSpec") == "v1.1":
+        infohash = status.get("infohash")
+        if isinstance(infohash, str) and infohash.lower() == old_v1:
+            return True
+    return False
+
+
 def _v11_torrent_bytes(repo, old_v1, status, trackers):
     """Fetch the authoritative v1.1 .torrent from Pirate Face for old_v1, with this account's trackers.
 
     Resolves the twin infohash from GET /api/torrents/<old_v1>, downloads /api/torrents/<new_v1>.torrent,
-    and validates its info.name and infohash."""
+    and validates its multi-file layout, info.name, and infohash."""
     twin_v1 = _v11_infohash(status)
     if not twin_v1 or twin_v1 == old_v1.lower():
         raise SeedError(f"{repo}: the site has not published a v1.1 twin for {old_v1} yet")
@@ -106,8 +119,14 @@ def _v11_torrent_bytes(repo, old_v1, status, trackers):
         raise SeedError(f"{repo}: could not download the v1.1 .torrent ({twin_v1}) from {API}")
     try:
         new_name, new_v1, new_v2, _single = package.info(raw)
+        decoded = lt.bdecode(raw)
     except RuntimeError as e:
         raise SeedError(f"{repo}: downloaded v1.1 .torrent ({twin_v1}) could not be read: {e}") from e
+    info = decoded.get(b"info") if isinstance(decoded, dict) else None
+    if not isinstance(info, dict) or b"files" not in info:
+        raise SeedError(
+            f"{repo}: the site's v1.1 .torrent ({twin_v1}) uses single-file layout; expected multi-file Packing v1.1"
+        )
     if new_v1.lower() == old_v1.lower():
         raise SeedError(f"{repo}: the site's v1.1 .torrent has the same infohash as 1.0 ({old_v1})")
     if new_v1.lower() != twin_v1:
@@ -121,14 +140,15 @@ def _pad_files(data):
     """(bep47_pad_count, materialized_pads) from a .torrent's info.files.
 
     BEP 47 pad files (attr=p) are virtual zero-padding handled by BitTorrent clients and do not need
-    to exist on disk. Any .pad/ entry without attr=p is returned as (rel_path, size) after path-safety
-    validation so it can be hardlinked from source_path or materialized as a sparse zero-filled file."""
+    to exist on disk. Any .pad/ entry without attr=p is deduplicated, checked for path safety and
+    collisions, and returned as (rel_path, size)."""
     info = lt.bdecode(data)[b"info"]
     entries = info.get(b"files")
     if not isinstance(entries, list):
         return 0, []
     bep47_count = 0
     materialized = []
+    seen_sizes = {}
     windows = os.name == "nt"
     for entry in entries:
         if b"p" in entry.get(b"attr", b""):
@@ -146,7 +166,17 @@ def _pad_files(data):
         rel = "/".join(parts)
         if why := unsafe_path(rel, windows=windows):
             raise torrent.Unsafe(why)
-        materialized.append((rel, int(entry[b"length"])))
+        size = int(entry[b"length"])
+        if size < 0:
+            raise torrent.Unsafe(f"{rel}: negative pad file length")
+        if rel in seen_sizes:
+            if seen_sizes[rel] != size:
+                raise torrent.Unsafe(f"{rel}: conflicting pad file sizes")
+            continue
+        seen_sizes[rel] = size
+        materialized.append((rel, size))
+    if problem := next(collisions([rel for rel, _ in materialized]), None):
+        raise torrent.Unsafe(problem)
     return bep47_count, materialized
 
 
@@ -164,10 +194,12 @@ def _source_root(entry, save_dir, old_v1):
             return path
     old = api.download(f"/api/torrents/{old_v1}.torrent")
     if old:
-        old_name = package.info(old)[0]
-        path = save_dir / old_name
-        if path.exists():
-            return path
+        with contextlib.suppress(RuntimeError):
+            old_name = package.info(old)[0]
+            if "/" not in old_name and not unsafe_path(old_name, windows=os.name == "nt"):
+                path = save_dir / old_name
+                if path.exists():
+                    return path
     raise SeedError(f"could not locate the 1.0 files on disk under {save_dir}")
 
 
@@ -190,13 +222,15 @@ class _CollisionError(Exception):
     """<save_dir>/<new_name> already holds files hardlinked/linked from another torrent/quant in save_dir."""
 
 
-def _check_dest_root(save_dir, dest_root):
+def _check_dest_root(save_dir, dest_root, source_path):
     """Validate that dest_root does not exist as a file or symlink/junction."""
     if _is_link(dest_root):
         try:
             resolved = dest_root.resolve(strict=True)
         except OSError:
             raise SeedError(f"{dest_root} already exists as a broken link; remove it first") from None
+        if resolved == source_path.resolve(strict=True):
+            raise SeedError(f"{dest_root} already exists as a directory link to {source_path}; remove it first")
         if resolved.is_dir() and resolved.parent == save_dir.resolve(strict=True):
             raise _CollisionError(
                 f"{dest_root} is already linked to {resolved.name} (another torrent/quant in {save_dir}); "
@@ -236,7 +270,7 @@ def _plan_hardlinks(save_dir, dest_root, source_path, files, materialized_pads):
     inode, detects multi-quant collisions, and refuses foreign files or symlinks."""
     if not save_dir.is_dir():
         raise SeedError(f"save folder {save_dir} does not exist")
-    _check_dest_root(save_dir, dest_root)
+    _check_dest_root(save_dir, dest_root, source_path)
 
     to_link = []
     reused = []
@@ -328,14 +362,21 @@ def _apply_hardlinks(save_dir, dest_root, to_link, to_zero_pads):
                     ) from e
                 raise SeedError(f"could not hardlink {dst_file} -> {src_real}: {e}") from e
             created_files.append(dst_file)
+        pad_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         for dst_pad, pad_size in to_zero_pads:
             ensure_dir(dst_pad.parent)
             try:
-                with dst_pad.open("wb") as f:
-                    f.truncate(pad_size)
+                fd = os.open(dst_pad, pad_flags, 0o666)
             except OSError as e:
                 raise SeedError(f"could not create pad file {dst_pad}: {e}") from e
             created_files.append(dst_pad)
+            try:
+                try:
+                    os.ftruncate(fd, pad_size)
+                finally:
+                    os.close(fd)
+            except OSError as e:
+                raise SeedError(f"could not create pad file {dst_pad}: {e}") from e
     except BaseException:
         cleanup()
         raise
@@ -344,7 +385,7 @@ def _apply_hardlinks(save_dir, dest_root, to_link, to_zero_pads):
 
 def _repo_from_status(status):
     repo = status.get("repo") if isinstance(status, dict) else None
-    return repo if isinstance(repo, str) and "/" in repo else None
+    return repo if isinstance(repo, str) and REPO_STRICT.fullmatch(repo) else None
 
 
 def _client_v10_torrents(client):
@@ -371,24 +412,21 @@ def _targets_for_repo(client, repo):
     candidates = _client_v10_torrents(client)
     leaf = repo.split("/", 1)[1]
     folder_name = repo_folder(repo)
-    likely = [(t, h) for t, h in candidates if t.get("name") in (leaf, folder_name)]
-    others = [(t, h) for t, h in candidates if t.get("name") not in (leaf, folder_name)]
-
-    def match(pool):
-        matched, seen = [], set()
-        for _t, old_v1 in pool:
-            if old_v1 in seen:
-                continue
-            seen.add(old_v1)
-            status = api.torrent_status(old_v1, timeout=15)
-            if _repo_from_status(status) != repo:
-                continue
-            if _explicit_v11_infohash(status) == old_v1:
-                continue  # renamed v1.1 torrent already in the client
-            matched.append((repo, repo, old_v1, status))
-        return matched
-
-    matched = match(likely) or match(others)
+    ordered = [
+        *(item for item in candidates if item[0].get("name") in (leaf, folder_name)),
+        *(item for item in candidates if item[0].get("name") not in (leaf, folder_name)),
+    ]
+    matched, seen = [], set()
+    for _t, old_v1 in ordered:
+        if old_v1 in seen:
+            continue
+        seen.add(old_v1)
+        status = api.torrent_status(old_v1, timeout=15)
+        if _repo_from_status(status) != repo:
+            continue
+        if _is_already_v11(old_v1, status):
+            continue  # renamed v1.1 torrent already in the client
+        matched.append((repo, repo, old_v1, status))
     if not matched:
         raise SeedError(f"{client.name} has no Packing 1.0 torrent for {repo}")
     return matched
@@ -453,8 +491,8 @@ def dual_seed_one(client, key, repo, old_v1, status=None, dry_run=False):
 
     # Fast-skip when this entry is already the v1.1 twin, or the server's explicit v1.1 twin is already in the client.
     explicit_v11 = _explicit_v11_infohash(status)
-    if explicit_v11 and (explicit_v11 == old_v1 or _has_torrent(client, explicit_v11)):
-        plan(f"1.1 already in {client.name}: {explicit_v11}")
+    if _is_already_v11(old_v1, status) or (explicit_v11 and _has_torrent(client, explicit_v11)):
+        plan(f"1.1 already in {client.name}: {explicit_v11 or old_v1}")
         return {"skipped": "already", "repo": repo}
 
     entry = client.find(old_v1)
@@ -476,7 +514,10 @@ def dual_seed_one(client, key, repo, old_v1, status=None, dry_run=False):
     except torrent.Unsafe as e:
         raise SeedError(f"{repo}'s v1.1 .torrent lists paths pf won't write: {e}") from e
 
-    save_dir = Path(entry["save_path"])
+    raw_save = entry.get("save_path")
+    if not isinstance(raw_save, str) or not raw_save.strip():
+        raise SeedError(f"{client.name} did not report a save folder for {repo} ({old_v1})")
+    save_dir = Path(raw_save)
     source_path = _source_root(entry, save_dir, old_v1)
     _verify_on_disk(repo, source_path, files)
 
@@ -523,7 +564,12 @@ def run(repo=None, mine=False, dry_run=False):
     bad torrent does not stop the others. Safe to rerun: torrents whose 1.1 twin is already in the client
     are skipped by infohash."""
     client = clients.v2_client_or_fail()
-    key = user.load_key() if (mine or not dry_run) else read_key()
+    if dry_run:
+        key = read_key()
+        if mine and not key:
+            raise SeedError(f"set PIRATEFACE_KEY (from {API}/settings) to use --mine with --dry-run")
+    else:
+        key = user.load_key()
     targets = _targets(client, key, repo, mine)
     what = "your listed v1-only torrents" if mine else (repo if repo else "your Packing 1.0 torrents")
     print(f"==> Dual-seeding {what} with their v1.1 twins ({len(targets)} found)")

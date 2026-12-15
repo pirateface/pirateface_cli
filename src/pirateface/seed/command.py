@@ -389,7 +389,6 @@ def run(args):
                 or args.from_cache
                 or args.upgrade
                 or args.mine
-                or args.dual_seed
             ):
                 raise SeedError("a magnet or infohash can't be combined with other seed modes")
             if not args.folder:

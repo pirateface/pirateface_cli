@@ -302,6 +302,66 @@ class OwnTorrent(_Case):
             self.drive(stub, save_dir="/seeds/dest")
         self.assertEqual(len(stub.deleted), 1)
 
+    def test_recheck_waits_past_async_startup_lag_before_failing(self):
+        stub = _Stub(add="json", recheck_complete=True)
+        # Simulate qBittorrent staying in stoppedDL briefly after torrents/recheck before checkingDL -> uploading.
+        states = iter(
+            [
+                {"state": "stoppedDL", "progress": 0.0, "amount_left": 100},
+                {"state": "checkingDL", "progress": 0.5, "amount_left": 50},
+                {"state": "uploading", "progress": 1.0, "amount_left": 0},
+            ]
+        )
+
+        def async_recheck(body, send):
+            stub.calls.append("torrents/recheck")
+            stub.rows[V1].update(next(states))
+            return send(200, b"Ok.")
+
+        stub.handle_recheck = async_recheck
+        with _Server(stub):
+            qbt = QBittorrent()
+            real_find = qbt.find
+            polls = {"n": 0}
+
+            def advancing_find(*ids):
+                row = real_find(*ids)
+                if row and "torrents/recheck" in stub.calls:
+                    polls["n"] += 1
+                    if polls["n"] > 1:
+                        with contextlib.suppress(StopIteration):
+                            stub.rows[V1].update(next(states))
+                            row = real_find(*ids)
+                return row
+
+            with (
+                mock.patch.object(qbt, "find", side_effect=advancing_find),
+                mock.patch("pirateface.seed.clients.qbittorrent.time.sleep"),
+            ):
+                status = qbt.add_paused_and_recheck(DATA, pathlib.Path("/seeds/dest"), V1, timeout=5)
+        self.assertEqual(status, RecheckStatus.SEEDING)
+        self.assertEqual(stub.deleted, [])
+        self.assertIn("torrents/start", stub.calls)
+
+    def test_our_own_torrent_is_removed_on_keyboard_interrupt_during_recheck(self):
+        stub = _Stub(add="json", recheck_complete=False)
+        with _Server(stub):
+            qbt = QBittorrent()
+            real_call = qbt.call
+
+            def interrupt_on_recheck(path, *args, **kwargs):
+                if path == "torrents/recheck":
+                    raise KeyboardInterrupt
+                return real_call(path, *args, **kwargs)
+
+            with (
+                mock.patch.object(qbt, "call", side_effect=interrupt_on_recheck),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                qbt.add_paused_and_recheck(DATA, pathlib.Path("/seeds/dest"), V1, timeout=5)
+        self.assertEqual(len(stub.deleted), 1)
+        self.assertEqual(stub.rows, {})
+
 
 class Refusals(_Case):
     def test_a_409_with_no_torrent_present_is_a_plain_refusal(self):

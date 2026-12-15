@@ -197,16 +197,36 @@ class QBittorrent:
             raise RuntimeError("qBittorrent did not report the added torrent")
         return added
 
+    _RECHECK_START_GRACE = 10.0
+
     def _wait_for_recheck(self, torrent_hash, ids, timeout):
-        """True when the recheck finishes at 100%; False when incomplete or timed out."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        """True when the recheck finishes at 100%; False when incomplete or timed out.
+
+        torrents/recheck is asynchronous: qBittorrent can still report the pre-check paused/stopped
+        state briefly before transitioning into checking*. Allow a short startup grace window before
+        treating a non-checking incomplete state as a finished failed recheck.
+        """
+        now = time.monotonic()
+        deadline = now + timeout
+        start_grace = now + min(self._RECHECK_START_GRACE, timeout)
+        saw_checking = False
+        while now < deadline:
             current = self.find(*ids, torrent_hash)
             if not current:
                 raise RuntimeError("qBittorrent removed the torrent during its recheck")
-            if "check" not in current.get("state", "").casefold():
-                return current.get("amount_left") == 0 and current.get("progress", 0) >= 1
-            time.sleep(2)
+            state = current.get("state", "").casefold()
+            if "check" in state:
+                saw_checking = True
+                sleep_for = min(2.0, max(0.0, deadline - time.monotonic()))
+            else:
+                if current.get("amount_left") == 0 and current.get("progress", 0) >= 1:
+                    return True
+                if saw_checking or now >= start_grace:
+                    return False
+                sleep_for = min(0.25, max(0.0, start_grace - time.monotonic()))
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+            now = time.monotonic()
         return False
 
     def add_paused_and_recheck(self, data, save_dir, v1, timeout=1800):

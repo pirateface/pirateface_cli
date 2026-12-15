@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pirateface.seed.clients import LoginRefused, Spill
+from pirateface.seed.clients import AlreadyPresent, LoginRefused, Spill
 
 
 class _FakeSpillDaemon:
@@ -204,6 +204,8 @@ class SpillClientTests(unittest.TestCase):
                     op = req["op"]
                     if op == "health":
                         return _ok({"version": "0.8.4"})
+                    if op == "list":
+                        return _ok({"torrents": []})
                     if op == "add":
                         return _ok({"id": "t1"})
                     if op in ("recheck", "resume", "remove"):
@@ -221,6 +223,82 @@ class SpillClientTests(unittest.TestCase):
                 if not expect_resume:
                     remove_call = next(c for c in daemon.calls if c["op"] == "remove")
                     self.assertFalse(remove_call["delete_payload"])
+
+    def test_add_paused_and_recheck_keeps_preexisting_torrent_without_adding_or_removing(self):
+        v1 = "1" * 40
+        existing = [
+            {"id": "existing-tid", "v1": v1, "name": "model", "output_dir": "/seeds/original", "completed": True}
+        ]
+
+        def handler(req):
+            if req["op"] == "health":
+                return _ok({"version": "0.8.4"})
+            if req["op"] == "list":
+                return _ok({"torrents": existing})
+            raise AssertionError(f"unexpected op {req}")
+
+        with _FakeSpillDaemon(handler) as daemon, self.assertRaises(AlreadyPresent) as caught:
+            Spill().add_paused_and_recheck(b"torrent", "/seeds/dest", v1, timeout=5)
+        self.assertIn("/seeds/original", str(caught.exception))
+        ops = [c["op"] for c in daemon.calls]
+        self.assertNotIn("add", ops)
+        self.assertNotIn("remove", ops)
+
+    def test_add_paused_and_recheck_keeps_torrent_on_concurrent_duplicate_add_race(self):
+        v1 = "2" * 40
+        rows = []
+
+        def handler(req):
+            op = req["op"]
+            if op == "health":
+                return _ok({"version": "0.8.4"})
+            if op == "list":
+                return _ok({"torrents": list(rows)})
+            if op == "add":
+                rows.append(
+                    {"id": "race-tid", "v1": v1, "name": "model", "output_dir": "/seeds/other", "completed": True}
+                )
+                return _err(2, "torrent already exists")
+            raise AssertionError(f"unexpected op {req}")
+
+        with _FakeSpillDaemon(handler) as daemon, self.assertRaises(AlreadyPresent) as caught:
+            Spill().add_paused_and_recheck(b"torrent", "/seeds/dest", v1, timeout=5)
+        self.assertIn("/seeds/other", str(caught.exception))
+        ops = [c["op"] for c in daemon.calls]
+        self.assertIn("add", ops)
+        self.assertNotIn("remove", ops)
+
+    def test_add_paused_and_recheck_removes_added_torrent_on_keyboard_interrupt(self):
+        v1 = "3" * 40
+
+        def handler(req):
+            op = req["op"]
+            if op == "health":
+                return _ok({"version": "0.8.4"})
+            if op == "list":
+                return _ok({"torrents": []})
+            if op == "add":
+                return _ok({"id": "new-tid"})
+            if op in ("recheck", "remove"):
+                return _ok({"id": "new-tid"})
+            raise AssertionError(f"unexpected op {req}")
+
+        with _FakeSpillDaemon(handler) as daemon:
+            client = Spill()
+            real_rpc = client.rpc
+
+            def interrupt_on_get(payload, timeout=30):
+                if payload.get("op") == "get":
+                    raise KeyboardInterrupt
+                return real_rpc(payload, timeout=timeout)
+
+            with mock.patch.object(client, "rpc", side_effect=interrupt_on_get), self.assertRaises(KeyboardInterrupt):
+                client.add_paused_and_recheck(b"torrent", "/seeds/dest", v1, timeout=5)
+
+        removes = [c for c in daemon.calls if c["op"] == "remove"]
+        self.assertEqual(len(removes), 1)
+        self.assertEqual(removes[0]["id"], "new-tid")
+        self.assertFalse(removes[0]["delete_payload"])
 
     def test_update_trackers_single_list_and_enables_announce_all_tiers(self):
         pf_tracker = "https://tracker.pirateface.co/announce"

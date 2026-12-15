@@ -10,7 +10,15 @@ import sys
 import time
 from pathlib import Path
 
-from pirateface.seed.clients.common import KEYED, LoginRefused, RecheckStatus, is_pirateface, tracker_update_loop
+from pirateface.seed import package
+from pirateface.seed.clients.common import (
+    KEYED,
+    AlreadyPresent,
+    LoginRefused,
+    RecheckStatus,
+    is_pirateface,
+    tracker_update_loop,
+)
 
 _MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 _MIN_VERSION = (0, 8, 4)
@@ -73,6 +81,12 @@ def _normalize(row):
 
 def _flatten_tiers(tiers):
     return [url for tier in (tiers or []) for url in tier]
+
+
+def _already(torrent):
+    """The error for a torrent spill already holds, naming where it is."""
+    where = torrent.get("save_path") or "an unknown folder"
+    return AlreadyPresent(f"spill already has this torrent (saving to {where}); pf will not add or remove it")
 
 
 class Spill:
@@ -220,14 +234,26 @@ class Spill:
     def add_paused_and_recheck(self, data, save_dir, v1, timeout=1800):
         """Add the torrent paused for offline rechecking; resume only a complete verified match.
 
-        An incomplete or timed out add is removed without deleting staged links or source files.
+        An incomplete or timed out add is removed without deleting staged links or source files. A torrent
+        spill already holds is left alone and reported via AlreadyPresent: nothing is added or removed.
         """
-        ids = [v1]
-        torrent_id = None
+        v2 = None
+        with contextlib.suppress(RuntimeError):
+            _, _, v2, _ = package.info(data)
+        ids = [h for h in (v1, v2) if h and h.strip("0")]
+        if existing := self.find(*ids):
+            raise _already(existing)
         try:
             added_ids = self.add(data, save_dir, paused=True)
-            ids.extend(added_ids)
-            torrent_id = added_ids[0] if added_ids else None
+        except _RpcError as exc:
+            if exc.code == 2 and "already exists" in str(exc).casefold():
+                if current := self.find(*ids):
+                    raise _already(current) from None
+                raise AlreadyPresent("spill already has this torrent; pf will not add or remove it") from None
+            raise
+        ids.extend(added_ids)
+        torrent_id = added_ids[0] if added_ids else None
+        try:
             if not torrent_id:
                 added = self.find(*ids)
                 if not added:
@@ -251,7 +277,7 @@ class Spill:
                 time.sleep(0.5)
             self.remove(torrent_id)
             return RecheckStatus.INCOMPLETE
-        except Exception:
+        except BaseException:
             with contextlib.suppress(Exception):
                 if torrent_id:
                     self.remove(torrent_id)

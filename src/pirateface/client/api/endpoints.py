@@ -306,7 +306,8 @@ def upgrade(key, body):
 
 
 def torrent_status(infohash, timeout=15):
-    """Pirate Face's record of a torrent by v1 infohash ({infohash, repo, status, supersededBy}), or None."""
+    """Pirate Face's record of a torrent by v1 infohash ({infohash, repo, status, supersededBy, revision,
+    v11Infohash, servedSpec}), or None."""
     return _get_json(f"/api/torrents/{infohash}", timeout)
 
 

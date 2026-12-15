@@ -32,6 +32,7 @@ pf seed --hf-cache          # every complete model in the Hugging Face cache, as
 pf seed --from-cache        # seed already-listed torrents from cached files (qBittorrent)
 pf seed --comfyui DIR       # also hash ComfyUI weight files, matched by content hash (implies --from-cache)
 pf seed --upgrade [repo]    # relist v1 torrents as hybrid v1+v2 (per-file swarms); or switch to replacements
+pf seed --dual-seed [repo]  # hardlink and add the v1.1 twin alongside Packing 1.0 (--dry-run to preview)
 pf seed --update-trackers   # add your seeding tracker to torrents already seeding
 pf seed --per-file          # one swarm per shared file (1 MiB+), on by default (--no-per-file to turn off)
 pf seed --budget 200G       # download and seed the most-needed model files, in a dedicated folder

@@ -205,6 +205,7 @@ def _main():
             "  pf seed <repo|magnet>        seed the listing, or submit it -- a magnet or infohash, no site\n"
             "  pf seed --update-per-file    per-file swarms for what you already seed\n"
             "  pf seed --upgrade org/model  v1 only becomes hybrid v1+v2\n"
+            "  pf seed --dual-seed          1.1 twin alongside 1.0, same bytes (qBittorrent/spill)\n"
             "  pf work --once               one queued model, from Hugging Face\n"
             "  pf seed --budget SIZE          pledge disk space; auto-rotate the most-needed model files (pf smart-seed)\n"
             "  pf restore PATH              put a .torrent back on a listing\n"
@@ -345,8 +346,20 @@ def _main():
     hybrid.add_argument(
         "--mine",
         action="store_true",
-        help="with --upgrade: every v1 torrent you submitted that has a complete copy in qBittorrent, "
-        "not one at a time",
+        help="with --upgrade: every v1-only torrent you submitted in qBittorrent; with --dual-seed: your "
+        "v1-only submissions from the site (omit --mine to scan all Packing 1.0 torrents, including hybrid 1.0)",
+    )
+    dual = s.add_argument_group("v1.1 dual seeding", "keep the Packing 1.0 torrent and add the v1.1 twin alongside it")
+    dual.add_argument(
+        "--dual-seed",
+        action="store_true",
+        help="with an optional repo (or --mine, or nothing for the whole client): hardlink payload files and "
+        "add the v1.1 torrent (info.name = org--repo@<commit_12>) alongside Packing 1.0 (qBittorrent/spill)",
+    )
+    dual.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="with --dual-seed: print planned hardlinks and torrent additions without modifying disk or client",
     )
     trackers = s.add_argument_group("trackers")
     trackers.add_argument(

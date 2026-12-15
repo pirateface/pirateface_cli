@@ -349,11 +349,36 @@ def run(args):
                 or args.upgrade
                 or args.mine
                 or args.hf_cache
+                or args.dual_seed
+                or args.dry_run
             ):
                 raise SeedError("--comfyui can't be combined with other seed modes")
             args.from_cache = True  # --comfyui implies --from-cache
         if args.cmd == "submit":
             submit(args)
+        elif args.dry_run and not args.dual_seed:
+            raise SeedError("--dry-run needs --dual-seed")
+        elif args.dual_seed:
+            if args.repo_id and args.mine:
+                raise SeedError("--mine must not be combined with a repo")
+            if args.repo_id and not REPO_STRICT.fullmatch(args.repo_id):
+                raise SeedError("the repo must look like author/model")
+            if (
+                args.revision
+                or args.folder
+                or args.update_trackers
+                or args.update_per_file
+                or args.hf_cache
+                or args.from_cache
+                or args.upgrade
+            ):
+                raise SeedError(
+                    "--dual-seed can't be combined with a repo folder, --revision, --hf-cache, --from-cache, "
+                    "--update-trackers, --update-per-file or --upgrade"
+                )
+            from pirateface.seed import dual_seed
+
+            dual_seed.run(args.repo_id, args.mine, args.dry_run)
         elif args.repo_id and (m := magnet.target_magnet(args.repo_id)):
             if args.revision:
                 raise SeedError("--revision can't be used with a magnet or infohash")
@@ -364,6 +389,7 @@ def run(args):
                 or args.from_cache
                 or args.upgrade
                 or args.mine
+                or args.dual_seed
             ):
                 raise SeedError("a magnet or infohash can't be combined with other seed modes")
             if not args.folder:
@@ -404,7 +430,8 @@ def run(args):
             )
         else:
             raise SeedError(
-                "give a repo (author/model), --hf-cache, --from-cache, --update-trackers, --update-per-file or --upgrade"
+                "give a repo (author/model), --hf-cache, --from-cache, --update-trackers, --update-per-file, "
+                "--upgrade or --dual-seed"
             )
     except user.RateLimited as e:
         print(f"error: {e}", file=sys.stderr)

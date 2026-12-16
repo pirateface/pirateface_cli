@@ -44,6 +44,26 @@ class Store:
             self.entries = [HeldFile(**entry) for entry in body["entries"]]
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise StoreError(f"could not read the Smart Seeding directory's manifest ({manifest}): {e}") from e
+        self._migrate()
+
+    def _migrate(self):
+        """Move held files from the old shared layout, <fleet>/<info.name>/<path>, to their torrent's own folder.
+        When two entries claim one old path the first takes it; the others are pruned and refetched, and
+        libtorrent's check at startup demotes the first to a partial if the bytes were the other torrent's."""
+        root = self.fleet_dir.resolve()
+        moved = 0
+        for entry in self.entries:
+            new = file_path(self.fleet_dir, entry)
+            old = self.fleet_dir / entry.torrent_name / entry.path
+            if new.exists() or not old.is_file():
+                continue
+            if not (old.resolve().is_relative_to(root) and new.resolve().is_relative_to(root)):
+                continue
+            new.parent.mkdir(parents=True, exist_ok=True)
+            old.rename(new)
+            moved += 1
+        if moved:
+            print(f"[pirateface] smart-seed: moved {moved} held files into per-torrent folders")
 
     def save(self):
         write_bytes(
@@ -71,11 +91,16 @@ def evictable(entries, evict):
     ]
 
 
+def torrent_dir(fleet_dir, infohash):
+    """Each torrent's own save path: listings that share an info.name never share a file."""
+    return Path(fleet_dir) / infohash
+
+
 def on_disk(fleet_dir, entry):
     """True when the entry's file is still inside the Smart Seeding directory: the one check every delete and
     every byte count goes through."""
-    path = (fleet_dir / entry.torrent_name / entry.path).resolve()
-    return path.is_file() and path.is_relative_to(fleet_dir.resolve())
+    path = file_path(fleet_dir, entry).resolve()
+    return path.is_file() and path.is_relative_to(Path(fleet_dir).resolve())
 
 
 def allocated_bytes(path):
@@ -87,7 +112,7 @@ def allocated_bytes(path):
 
 
 def file_path(fleet_dir, entry):
-    return fleet_dir / entry.torrent_name / entry.path
+    return torrent_dir(fleet_dir, entry.infohash) / entry.torrent_name / entry.path
 
 
 def occupied_bytes(fleet_dir, entries):

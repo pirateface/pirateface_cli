@@ -5,7 +5,6 @@ open so the session seeds what was downloaded."""
 
 import contextlib
 import re
-from pathlib import Path
 
 import libtorrent as lt
 
@@ -85,16 +84,19 @@ def fetch_model(model, files, fleet_dir, handles):
     cycle cannot get every byte; files already on disk from an earlier attempt are re-checked by
     libtorrent, not rewritten, and a mid-download failure carries the files that did arrive."""
     h = handles.get(model.infohash)
-    if h is None:
+    created = h is None
+    if created:
         atp = _torrent_params(model)
-        atp.save_path = str(fleet_dir)
+        atp.save_path = str(store.torrent_dir(fleet_dir, model.infohash))
         atp.flags |= lt.torrent_flags.default_dont_download
         h = _get_session().add_torrent(atp)
         handles[model.infohash] = h
+    if created or not h.status().has_metadata:
 
         def _no_metadata():
-            _get_session().remove_torrent(h)
-            handles.pop(model.infohash, None)
+            if created:
+                _get_session().remove_torrent(h)
+                handles.pop(model.infohash, None)
             raise FetchError(f"{model.repo_id}: no peer sent the file list in time")
 
         _wait_until(lambda: h.status().has_metadata, config.METADATA_TIMEOUT, _no_metadata, sleep=0.2)
@@ -150,7 +152,7 @@ def fetch_model(model, files, fleet_dir, handles):
         for file, i in [] if checking else pairs:
             if file.path in placed_paths:
                 continue
-            partial_file = Path(fleet_dir) / ti.name() / file.path
+            partial_file = store.torrent_dir(fleet_dir, model.infohash) / ti.name() / file.path
             size = _partial_size(partial_file, progress[i])
             if size > 0:
                 partials.append((file, size))

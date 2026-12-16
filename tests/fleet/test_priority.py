@@ -15,7 +15,7 @@ from pathlib import Path
 
 from pirateface.fleet.apply import decide
 from pirateface.fleet.plan import Plan, PlanFile, PlanModel
-from pirateface.fleet.store import HeldFile
+from pirateface.fleet.store import HeldFile, file_path
 
 
 class PriorityHoldings(unittest.TestCase):
@@ -23,10 +23,11 @@ class PriorityHoldings(unittest.TestCase):
         return PlanModel(name, name, "", (PlanFile("weights", name, 10, 0, 0),))
 
     def held(self, root, name):
-        folder = root / name
-        folder.mkdir()
-        (folder / "weights").write_bytes(b"x" * 10)
-        return HeldFile("weights", name, name, name, name, 10)
+        entry = HeldFile("weights", name, name, name, name, 10)
+        target = file_path(root, entry)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"x" * 10)
+        return entry
 
     def test_lower_priority_fetch_preserves_higher_priority_holding(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -70,8 +71,8 @@ class PriorityHoldings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.held(root, "first")
-            (root / "first" / "weights").write_bytes(b"x" * 5)
             partial = HeldFile("weights", "first", "first", "first", "first", 5, partial=True)
+            file_path(root, partial).write_bytes(b"x" * 5)
             plan = Plan(10, 10, (self.model("first"),), ("first",))
             decision = decide(plan, [partial], 10, root)
             self.assertEqual(decision.evictions, [partial])

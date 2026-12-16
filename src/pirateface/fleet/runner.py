@@ -4,6 +4,7 @@ endpoint ends the invocation with a clean error -- while a running Smart Seeding
 keeps every file it holds and deletes nothing when a fetch fails."""
 
 import contextlib
+import dataclasses
 import random
 import sys
 import threading
@@ -14,11 +15,13 @@ from types import SimpleNamespace
 import libtorrent as lt
 
 from pirateface import config, ui
-from pirateface.client.files import _file_index
+from pirateface.client.files import Unsafe, _file_index, files_in
+from pirateface.client.torrent.helpers import _pieces_for
 from pirateface.client.torrent.session import _get_session
 from pirateface.fleet import apply, heartbeat, plan
-from pirateface.fleet.download import FetchError, fetch_model
-from pirateface.fleet.store import HeldFile, Store, StoreError, file_path, on_disk
+from pirateface.fleet.download import FetchError, _torrent_params, fetch_model
+from pirateface.fleet.store import HeldFile, Store, StoreError, allocated_bytes, file_path, on_disk, torrent_dir
+from pirateface.magnet import _CHECKING
 
 POLL_SECONDS = 45 * 60  # the plan is re-asked about every 45 minutes, +/- 25% jitter
 JITTER = 0.25
@@ -139,6 +142,7 @@ def run(args):
     except (OSError, StoreError) as e:
         sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
     handles = {}
+    _resume_held(fleet_dir, held, handles)
     plan_box = {}
     live = _RateSnapshot(handles, plan_box)
     heartbeat.send(args.budget, held.entries, live)  # the first beat, before the first plan
@@ -192,6 +196,7 @@ def _apply(budget_bytes, current, fleet_dir, held, handles):
     """One plan applied: prune entries whose files are gone, evict only what frees space for named
     higher-priority files, fetch the missing files, and record what was placed."""
     held.entries = [entry for entry in held.entries if on_disk(fleet_dir, entry)]
+    _demote_unverified(fleet_dir, held, handles)
     decision = apply.decide(current, held.entries, budget_bytes, fleet_dir)
     for entry in decision.evictions:
         _evict(entry, fleet_dir, held, handles)
@@ -201,6 +206,72 @@ def _apply(budget_bytes, current, fleet_dir, held, handles):
     for repo_id, path, why in decision.skipped:
         print(f"[pirateface] smart-seed: skipped {repo_id} {path}: {why}")
     held.save()
+
+
+def _resume_held(fleet_dir, held, handles):
+    """After a restart: add every held torrent back to the session so its files seed again. libtorrent checks
+    them in the background, outside any stall timer, and _demote_unverified acts on the result. A torrent the
+    site serves no .torrent for is added by magnet without waiting: once a peer sends its metadata, libtorrent
+    checks the files on disk and seeds what verifies."""
+    repos = {}
+    for entry in held.entries:
+        if not entry.partial and entry.infohash not in handles and on_disk(fleet_dir, entry):
+            repos.setdefault(entry.infohash, entry.repo_id)
+    added = 0
+    for infohash, repo_id in repos.items():
+        try:
+            atp = _torrent_params(SimpleNamespace(infohash=infohash, repo_id=repo_id))
+        except FetchError as e:
+            print(f"[pirateface] smart-seed: {repo_id}: {e}; not re-added")
+            continue
+        ti = atp.ti
+        if ti is not None:
+            try:
+                files_in(lt.bdecode(ti.info_section()))
+            except Unsafe as e:
+                print(f"[pirateface] smart-seed: {repo_id}: {e}; not re-added")
+                continue
+        atp.save_path = str(torrent_dir(fleet_dir, infohash))
+        atp.flags |= lt.torrent_flags.default_dont_download
+        h = _get_session().add_torrent(atp)
+        handles[infohash] = h
+        added += 1
+        if ti is None:
+            continue
+        indices = []
+        for entry in held.entries:
+            if entry.infohash == infohash and not entry.partial and on_disk(fleet_dir, entry):
+                i = _file_index(ti, entry.path)
+                if i is not None:
+                    indices.append(i)
+        wanted = [0] * ti.num_files()
+        for i in indices:
+            wanted[i] = 4  # a held file that fails the check is repaired, within the budget it already holds
+        h.prioritize_files(wanted)
+        h.prioritize_pieces(_pieces_for(ti, indices))
+    if added:
+        print(f"[pirateface] smart-seed: re-added {added} held torrents; libtorrent is checking their files")
+
+
+def _demote_unverified(fleet_dir, held, handles):
+    """Held files whose torrent finished its check without every byte of the file verified become partials, so
+    the heartbeat and the plan stop counting them as held until they are whole again."""
+    kept = []
+    for entry in held.entries:
+        h = handles.get(entry.infohash)
+        if entry.partial or h is None:
+            kept.append(entry)
+            continue
+        try:
+            st = h.status()
+            ti = h.torrent_file() if st.has_metadata and st.state not in _CHECKING else None
+            i = _file_index(ti, entry.path) if ti is not None else None
+            short = i is not None and h.file_progress(lt.torrent_handle.piece_granularity)[i] < ti.files().file_size(i)
+            size = allocated_bytes(file_path(fleet_dir, entry)) if short else 0
+        except Exception:  # a handle mid-removal or a file gone: the prune on the next cycle handles it
+            short = False
+        kept.append(dataclasses.replace(entry, partial=True, size_bytes=size) if short else entry)
+    held.entries = kept
 
 
 def _evict(entry, fleet_dir, held, handles):

@@ -114,8 +114,6 @@ def run_sign(args) -> int:
         sys.stdout.write(payload_bytes.decode("utf-8") + "\n" + signature)
 
     if args.publish:
-        if args.anchor_url and args.domain:
-            raise ValueError("pass either --anchor-url (X anchor) or --domain (DNS TXT anchor), not both")
         anchor = None
         if args.anchor_url:
             anchor = {"type": "x", "url": args.anchor_url.strip()}
@@ -127,8 +125,8 @@ def run_sign(args) -> int:
             btmh=btmh,
             signature=signature,
             public_key=parsed.public_key,
-            key_id=parsed.fingerprint,
-            signed_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            org_namespace=org,
+            domain=args.domain.strip() if args.domain else None,
             anchor=anchor,
         )
         if not pub.published:

@@ -147,14 +147,14 @@ def _normalize_anchor_type(raw_type: str | None) -> str | None:
 
 
 def _parse_signature_row(row: dict) -> RemoteSignature | None:
-    sig = _as_str(_first(row, "signature", "sshsig", "signature_armored", "signatureArmored"))
+    sig = _as_str(_first(row, "sshsig", "signature", "signature_armored", "signatureArmored"))
     if not sig:
         return None
     key_obj = row.get("key") if isinstance(row.get("key"), dict) else {}
     anchor_obj = row.get("anchor") if isinstance(row.get("anchor"), dict) else {}
     revoked_at = _as_str(_first(row, "revoked_at", "revokedAt")) or _as_str(_first(key_obj, "revoked_at", "revokedAt"))
-    raw_status = _as_str(_first(row, "status", "anchor_status", "anchorStatus", "key_status", "keyStatus")) or _as_str(
-        _first(key_obj, "status", "anchor_status", "anchorStatus")
+    raw_status = _as_str(_first(row, "key_status", "keyStatus", "status", "anchor_status", "anchorStatus")) or _as_str(
+        _first(key_obj, "key_status", "keyStatus", "status", "anchor_status", "anchorStatus")
     )
     raw_btmh = _as_str(_first(row, "btmh", "btmh_v11", "btmhV11", "v11_btmh", "v11Btmh"))
     clean_btmh = None
@@ -182,8 +182,8 @@ def _parse_signature_row(row: dict) -> RemoteSignature | None:
         org_namespace=_as_str(_first(row, "org_namespace", "orgNamespace", "org"))
         or _as_str(_first(key_obj, "org_namespace", "orgNamespace", "org")),
         domain=domain,
-        public_key=_as_str(_first(row, "public_key", "publicKey", "pubkey"))
-        or _as_str(_first(key_obj, "public_key", "publicKey", "pubkey")),
+        public_key=_as_str(_first(row, "pubkey", "public_key", "publicKey"))
+        or _as_str(_first(key_obj, "pubkey", "public_key", "publicKey")),
         valid_from=_as_str(_first(row, "valid_from", "validFrom"))
         or _as_str(_first(key_obj, "valid_from", "validFrom")),
         revoked_at=revoked_at,
@@ -208,7 +208,7 @@ def register_key(
     """
     body = {
         "key_id": key_id,
-        "public_key": public_key,
+        "pubkey": public_key,
         "fingerprint": fingerprint,
         "status": "unanchored",
         **({"org_namespace": org_namespace} if org_namespace else {}),
@@ -324,26 +324,24 @@ def publish_signature(
     btmh: str,
     signature: str,
     public_key: str,
-    key_id: str | None = None,
-    signed_at: str | None = None,
+    org_namespace: str,
+    domain: str | None = None,
     anchor: dict[str, str] | None = None,
 ) -> PublishResult:
     """POST a detached SSHSIG to POST /api/signatures.
 
-    Server derives org_namespace from the <org> prefix of repo and stages new
-    (org_namespace, public_key) pairs as status='unanchored'.
+    New keys stage with status='unanchored'. Fingerprint is SHA256:... of the pubkey blob.
     """
     payload: dict[str, object] = {
         "repo": repo,
         "rev": rev,
         "btmh": btmh,
-        "public_key": public_key,
-        "signature": signature,
+        "sshsig": signature,
+        "pubkey": public_key,
+        "org_namespace": org_namespace,
     }
-    if key_id:
-        payload["key_id"] = key_id
-    if signed_at:
-        payload["signed_at"] = signed_at
+    if domain:
+        payload["domain"] = domain
     if anchor:
         payload["anchor"] = anchor
     try:
@@ -363,7 +361,7 @@ def _extract_rows(body: object) -> list[dict]:
         rows = _first(body, "signatures", "items", "results")
         if isinstance(rows, list):
             return [item for item in rows if isinstance(item, dict)]
-        if _first(body, "signature", "sshsig", "signature_armored", "signatureArmored"):
+        if _first(body, "sshsig", "signature", "signature_armored", "signatureArmored"):
             return [body]
     return []
 
@@ -435,7 +433,7 @@ def fetch_key_status(*, fingerprint: str, public_key: str, org_namespace: str | 
         else ([body] if isinstance(body, dict) else [])
     )
     for row in rows:
-        row_pub = _as_str(_first(row, "public_key", "publicKey", "pubkey"))
+        row_pub = _as_str(_first(row, "pubkey", "public_key", "publicKey"))
         row_fp = _as_str(_first(row, "fingerprint", "key_id", "keyId"))
         if row_pub and row_pub != public_key:
             continue
@@ -443,7 +441,7 @@ def fetch_key_status(*, fingerprint: str, public_key: str, org_namespace: str | 
             continue
         anchor_obj = row.get("anchor") if isinstance(row.get("anchor"), dict) else {}
         revoked_at = _as_str(_first(row, "revoked_at", "revokedAt"))
-        raw_status = _as_str(_first(row, "status", "anchor_status", "anchorStatus"))
+        raw_status = _as_str(_first(row, "key_status", "keyStatus", "status", "anchor_status", "anchorStatus"))
         return RemoteSignature(
             signature="",
             key_id=_as_str(_first(row, "key_id", "keyId")),

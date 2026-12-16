@@ -186,7 +186,7 @@ class ProvenanceCliTests(unittest.TestCase):
             self.assertEqual(len(srv.requests), 1)
             self.assertEqual(srv.requests[0]["body"]["org_namespace"], "acme")
             self.assertEqual(srv.requests[0]["body"]["status"], "unanchored")
-            self.assertTrue(srv.requests[0]["body"]["public_key"].startswith("ssh-ed25519 "))
+            self.assertTrue(srv.requests[0]["body"]["pubkey"].startswith("ssh-ed25519 "))
 
     def test_sign_and_verify_offline_interop_with_stock_ssh_keygen(self):
         key_path = self.root / "lab_ed25519"
@@ -214,7 +214,7 @@ class ProvenanceCliTests(unittest.TestCase):
             str(sig_path),
         )
         self.assertEqual(signed.returncode, 0, signed.stderr.decode("utf-8", "replace"))
-        expected_payload = f"pirateface-provenance-v1\nrepo: {REPO}\nrev: {REV}\nbtmh: {BTMH_V11}\n".encode()
+        expected_payload = f"pirateface-provenance-v1\nrepo={REPO}\nrev={REV}\nbtmh={BTMH_V11}\n".encode()
         self.assertEqual(signed.stdout.replace(b"\r\n", b"\n"), expected_payload)
         self.assertTrue(sig_path.read_text(encoding="utf-8").startswith("-----BEGIN SSH SIGNATURE-----"))
 
@@ -357,7 +357,7 @@ class ProvenanceCliTests(unittest.TestCase):
             f'acme/main namespaces="pirateface-v1" {pub_parts[0]} {pub_parts[1]}\n', encoding="utf-8"
         )
 
-        payload = f"pirateface-provenance-v1\nrepo: {REPO}\nrev: {REV}\nbtmh: {BTMH_V11}\n".encode()
+        payload = f"pirateface-provenance-v1\nrepo={REPO}\nrev={REV}\nbtmh={BTMH_V11}\n".encode()
         signed = subprocess.run(
             ["ssh-keygen", "-Y", "sign", "-f", str(key_path), "-n", "pirateface-v1"],
             input=payload,
@@ -413,7 +413,7 @@ class ProvenanceCliTests(unittest.TestCase):
             "sign", REPO, "--rev", REV, "--torrent", str(v11_path), "--key", str(key_path), "--out", str(sig_path)
         )
         self.assertEqual(ok.returncode, 0, ok.stderr.decode("utf-8", "replace"))
-        self.assertIn(f"btmh: {v11_btmh}\n", ok.stdout.decode("utf-8").replace("\r\n", "\n"))
+        self.assertIn(f"btmh={v11_btmh}\n", ok.stdout.decode("utf-8").replace("\r\n", "\n"))
 
         # v1.0 torrent must be refused.
         refused = self._pf("sign", REPO, "--rev", REV, "--torrent", str(v10_path), "--key", str(key_path))
@@ -454,19 +454,18 @@ class ProvenanceCliTests(unittest.TestCase):
                 api_url=srv.url,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
-            self.assertIn(f"btmh: {BTMH_V11}\n", proc.stdout.decode("utf-8").replace("\r\n", "\n"))
+            self.assertIn(f"btmh={BTMH_V11}\n", proc.stdout.decode("utf-8").replace("\r\n", "\n"))
             post_reqs = [r for r in srv.requests if r["method"] == "POST" and r["path"] == "/api/signatures"]
             self.assertEqual(len(post_reqs), 1)
             body = post_reqs[0]["body"]
             self.assertEqual(body["repo"], REPO)
             self.assertEqual(body["rev"], REV)
             self.assertEqual(body["btmh"], BTMH_V11)
-            self.assertTrue(body["public_key"].startswith("ssh-ed25519 "))
-            self.assertTrue(body["signature"].startswith("-----BEGIN SSH SIGNATURE-----"))
-            self.assertTrue(body["key_id"].startswith("SHA256:"))
-            self.assertIn("signed_at", body)
+            self.assertEqual(body["org_namespace"], "acme")
+            self.assertEqual(body["domain"], "acme.ai")
+            self.assertTrue(body["pubkey"].startswith("ssh-ed25519 "))
+            self.assertTrue(body["sshsig"].startswith("-----BEGIN SSH SIGNATURE-----"))
             self.assertEqual(body["anchor"], {"type": "dns_txt", "domain": "acme.ai"})
-            self.assertNotIn("org_namespace", body)
 
     def test_verify_online_anchor_unanchored_revoked_and_mismatch_semantics(self):
         key_a = self.root / "key_a_ed25519"
@@ -504,19 +503,19 @@ class ProvenanceCliTests(unittest.TestCase):
             return 404, {"error": "not found"}
 
         with _LocalApiServer(handle) as srv:
-            # 1. Verified via GET /api/signatures?btmh=... (with nested anchor object & dns alias) -> exit 0.
+            # 1. Verified via GET /api/signatures?btmh=... (with key_status='verified' & dns alias) -> exit 0.
             state["sig_get_status"] = 200
             state["signatures"] = [
                 {
                     "key_id": "SHA256:test",
                     "org_namespace": "acme",
-                    "public_key": pub_a,
+                    "pubkey": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": None,
-                    "status": "verified",
+                    "key_status": "verified",
                     "anchor": {"type": "dns", "domain": "acme.ai"},
                     "btmh": BTMH_V11,
-                    "signature": sig_a,
+                    "sshsig": sig_a,
                 }
             ]
             verified_sig = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
@@ -535,13 +534,13 @@ class ProvenanceCliTests(unittest.TestCase):
                 {
                     "key_id": "SHA256:test",
                     "org_namespace": "acme",
-                    "public_key": pub_a,
+                    "pubkey": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": None,
-                    "status": "verified",
+                    "key_status": "verified",
                     "anchor": {"type": "x", "url": "https://x.com/acme/status/1234567890"},
                     "btmh": BTMH_V11,
-                    "signature": sig_a,
+                    "sshsig": sig_a,
                 }
             ]
             anchored = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
@@ -560,17 +559,17 @@ class ProvenanceCliTests(unittest.TestCase):
             state["sig_get_status"] = 200
             state["torrents_signatures"] = []
 
-            # 2. Unanchored -> clearly flagged as unanchored/unverified, never reported as anchored (exit 1).
+            # 2. Unanchored (key_status='unanchored') -> clearly flagged, never reported as anchored (exit 1).
             state["signatures"] = [
                 {
                     "key_id": "SHA256:unanchored",
                     "org_namespace": "acme",
-                    "public_key": pub_a,
+                    "pubkey": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": None,
-                    "status": "unanchored",
+                    "key_status": "unanchored",
                     "btmh": BTMH_V11,
-                    "signature": sig_a,
+                    "sshsig": sig_a,
                 }
             ]
             unanchored_json = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
@@ -587,19 +586,18 @@ class ProvenanceCliTests(unittest.TestCase):
             self.assertIn("UNANCHORED", text_out)
             self.assertNotIn("VERIFIED", text_out)
 
-            # 3. Revoked key -> fails and reports revocation timestamp.
+            # 3. Revoked key (key_status='revoked' + revoked_at) -> fails and reports revocation timestamp.
             state["signatures"] = [
                 {
-                    "key_id": "acme/key-revoked",
+                    "key_id": "SHA256:revoked",
                     "org_namespace": "acme",
-                    "public_key": pub_a,
+                    "pubkey": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": "2026-12-16T01:00:00Z",
-                    "anchor_status": "anchored",
-                    "anchor_type": "dns_txt",
-                    "anchor_ref": "_pirateface.acme.ai",
+                    "key_status": "revoked",
+                    "anchor": {"type": "dns_txt", "domain": "acme.ai"},
                     "btmh": BTMH_V11,
-                    "signature": sig_a,
+                    "sshsig": sig_a,
                 }
             ]
             revoked = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
@@ -609,16 +607,16 @@ class ProvenanceCliTests(unittest.TestCase):
             self.assertEqual(r_data["status"], "revoked")
             self.assertEqual(r_data["signatures"][0]["revoked_at"], "2026-12-16T01:00:00Z")
 
-            # 4. Org mismatch -> anchored key for another org must not verify acme/Model-7B.
+            # 4. Org mismatch -> verified key for another org must not verify acme/Model-7B.
             state["signatures"] = [
                 {
-                    "key_id": "other/key-1",
+                    "key_id": "SHA256:other",
                     "org_namespace": "other",
-                    "public_key": pub_a,
-                    "anchor_status": "anchored",
-                    "anchor_type": "x",
+                    "pubkey": pub_a,
+                    "key_status": "verified",
+                    "anchor": {"type": "x", "url": "https://x.com/other/status/1"},
                     "btmh": BTMH_V11,
-                    "signature": sig_a,
+                    "sshsig": sig_a,
                 }
             ]
             mismatch = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
@@ -628,12 +626,12 @@ class ProvenanceCliTests(unittest.TestCase):
             # 5. API key substitution (record claims pub_b while SSHSIG was made by key_a) -> rejected.
             state["signatures"] = [
                 {
-                    "key_id": "acme/spoofed",
+                    "key_id": "SHA256:spoofed",
                     "org_namespace": "acme",
-                    "public_key": pub_b,
-                    "anchor_status": "anchored",
+                    "pubkey": pub_b,
+                    "key_status": "verified",
                     "btmh": BTMH_V11,
-                    "signature": sig_a,
+                    "sshsig": sig_a,
                 }
             ]
             spoofed = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)

@@ -467,6 +467,28 @@ class ProvenanceCliTests(unittest.TestCase):
             self.assertTrue(body["sshsig"].startswith("-----BEGIN SSH SIGNATURE-----"))
             self.assertEqual(body["anchor"], {"type": "dns_txt", "domain": "acme.ai"})
 
+            # Neutral web anchor auto-inferred from any non-X HTTPS URL on the lab's domain.
+            web_proc = self._pf(
+                "sign",
+                REPO,
+                "--rev",
+                REV,
+                "--btmh",
+                BTMH_V11,
+                "--key",
+                str(key_path),
+                "--anchor-url",
+                "https://acme.ai/.well-known/signing-keys.txt",
+                "--publish",
+                api_url=srv.url,
+            )
+            self.assertEqual(web_proc.returncode, 0, web_proc.stderr.decode("utf-8", "replace"))
+            post_reqs = [r for r in srv.requests if r["method"] == "POST" and r["path"] == "/api/signatures"]
+            self.assertEqual(
+                post_reqs[-1]["body"]["anchor"],
+                {"type": "web", "url": "https://acme.ai/.well-known/signing-keys.txt"},
+            )
+
     def test_verify_online_anchor_unanchored_revoked_and_mismatch_semantics(self):
         key_a = self.root / "key_a_ed25519"
         key_b = self.root / "key_b_ed25519"
@@ -528,7 +550,7 @@ class ProvenanceCliTests(unittest.TestCase):
             get_sig_reqs = [r for r in srv.requests if r["method"] == "GET" and r["path"] == "/api/signatures"]
             self.assertEqual(get_sig_reqs[-1]["query"].get("btmh"), [BTMH_V11])
 
-            # 1a. Verified via /api/torrents exposure when GET /api/signatures is absent (405) -> verified (exit 0).
+            # 1a. Verified via /api/torrents exposure with neutral web anchor when GET /api/signatures is absent (405).
             state["sig_get_status"] = 405
             state["torrents_signatures"] = [
                 {
@@ -538,7 +560,7 @@ class ProvenanceCliTests(unittest.TestCase):
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": None,
                     "key_status": "verified",
-                    "anchor": {"type": "x", "url": "https://x.com/acme/status/1234567890"},
+                    "anchor": {"type": "web", "url": "https://acme.ai/security"},
                     "btmh": BTMH_V11,
                     "sshsig": sig_a,
                 }
@@ -548,6 +570,8 @@ class ProvenanceCliTests(unittest.TestCase):
             data = json.loads(anchored.stdout.decode("utf-8"))
             self.assertTrue(data["verified"])
             self.assertEqual(data["status"], "anchored")
+            self.assertEqual(data["signatures"][0]["anchor_type"], "web")
+            self.assertEqual(data["signatures"][0]["anchor_ref"], "https://acme.ai/security")
 
             # 1b. Missing GET /api/signing-keys (405) with local --signature flags UNANCHORED gracefully.
             local_sig_online = self._pf(

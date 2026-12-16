@@ -2,6 +2,7 @@
 
 import json
 import sys
+import urllib.parse
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -69,7 +70,6 @@ def run_keygen(args) -> int:
         else:
             status_label = f"unanchored (local only; registration skipped: {reg.reason})"
 
-    anchor_org = org or "<org>"
     ui.aligned(
         [
             ("key_id", key_id),
@@ -80,11 +80,44 @@ def run_keygen(args) -> int:
             ("allowed_signers", allowed_line),
             (
                 "anchor",
-                f"bind via X post or DNS TXT _pirateface.<domain> with org={anchor_org} key_id={key_id} fp={kp.fingerprint}",
+                (
+                    f"publish {kp.public_key} or {kp.fingerprint} via X post (x), HTTPS page on your domain (web), "
+                    "or DNS TXT on your domain (dns_txt); no Pirate Face branding required"
+                ),
             ),
         ]
     )
     return 0
+
+
+def _build_anchor(args) -> dict[str, str] | None:
+    raw_type = args.anchor_type
+    if raw_type == "dns":
+        raw_type = "dns_txt"
+    url = args.anchor_url.strip() if args.anchor_url else None
+    domain = args.domain.strip() if args.domain else None
+
+    if raw_type is None:
+        if url:
+            host = (urllib.parse.urlsplit(url).hostname or "").lower()
+            raw_type = "x" if host in ("x.com", "www.x.com", "twitter.com", "www.twitter.com") else "web"
+        elif domain:
+            raw_type = "dns_txt"
+        else:
+            return None
+
+    anchor: dict[str, str] = {"type": raw_type}
+    if raw_type in ("x", "web"):
+        if not url:
+            raise ValueError(f"--anchor-type {raw_type} requires --anchor-url <https-url>")
+        anchor["url"] = url
+        if domain:
+            anchor["domain"] = domain
+    elif raw_type == "dns_txt":
+        if not domain:
+            raise ValueError("--anchor-type dns_txt requires --domain <domain>")
+        anchor["domain"] = domain
+    return anchor
 
 
 def run_sign(args) -> int:
@@ -114,11 +147,7 @@ def run_sign(args) -> int:
         sys.stdout.write(payload_bytes.decode("utf-8") + "\n" + signature)
 
     if args.publish:
-        anchor = None
-        if args.anchor_url:
-            anchor = {"type": "x", "url": args.anchor_url.strip()}
-        elif args.domain:
-            anchor = {"type": "dns_txt", "domain": args.domain.strip()}
+        anchor = _build_anchor(args)
         pub = api.publish_signature(
             repo=repo,
             rev=rev,
@@ -317,7 +346,7 @@ def _evaluate_remote(
         "anchor_type": record.anchor_type,
         "anchor_ref": record.anchor_ref,
         "revoked_at": None,
-        "detail": "signature is cryptographically valid, but key is unanchored (unverified; no X post or DNS TXT anchor)",
+        "detail": "signature is cryptographically valid, but key is unanchored (unverified; no x, web, or dns_txt anchor)",
     }
 
 

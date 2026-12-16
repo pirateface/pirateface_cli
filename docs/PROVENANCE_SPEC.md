@@ -14,7 +14,7 @@ Design choices fixed by this specification:
 - **Key algorithm:** Ed25519 (`ssh-ed25519`) only.
 - **Namespace:** `pirateface-v1` (`-n pirateface-v1`).
 - **Signed digest:** always the Packing Standard v1.1 `btmh` (64 lowercase hex SHA-256 of `bencode(info)`).
-- **Key identity:** 1-to-many revocable org signing keys bound to an org namespace and domain via at least one external anchor (X post or DNS TXT).
+- **Key identity:** 1-to-many revocable org signing keys bound to an org namespace and domain via at least one neutral external anchor (`x`, `web`, or `dns_txt`).
 
 ## 1. Canonical Signed Payload
 
@@ -76,25 +76,20 @@ An organization can hold multiple revocable signing keys over time (for key rota
 | --- | --- | --- |
 | `key_id` | string | Key fingerprint (`SHA256:...` of the `pubkey` wire blob). |
 | `org_namespace` | string | Organization namespace claimed by the key (e.g. `acme`). |
-| `domain` | string (optional) | Organization domain used for DNS TXT anchoring (e.g. `acme.ai`). |
+| `domain` | string (optional) | Organization domain used for web or DNS TXT anchoring (e.g. `acme.ai`). |
 | `pubkey` | string | OpenSSH Ed25519 public key (`ssh-ed25519 <base64>`). |
 | `valid_from` | ISO-8601 UTC | Timestamp from which the key is valid. |
 | `revoked_at` | ISO-8601 UTC or null | Timestamp when the key was revoked, or `null` if active. |
 | `key_status` | enum | One of `verified`, `unanchored`, or `revoked`. |
-| `anchor` | object or null | External anchor object: `{"type": "x" \| "dns_txt", "url"?, "domain"?, "value"?}` (`"dns"` accepted as an alias for `"dns_txt"`). |
+| `anchor` | object or null | External anchor object: `{"type": "x" \| "web" \| "dns_txt", "url"?, "domain"?, "value"?}` (`"dns"` accepted as an alias for `"dns_txt"`). |
 
 ### Lifecycle and trust semantics
 
 1. **Staged (`unanchored`):** Submitting a signature for a new key via `POST /api/signatures` (or staging via `pf keygen`) records the key with `status='unanchored'`. Because anyone can register an unanchored key for any organization name, `allowed_signers` output and `/api/torrents` include only `verified` keys, and verifiers MUST flag `unanchored` keys explicitly as unanchored/unverified and MUST NEVER report them as anchored or verified organization identity.
-2. **Anchored (`verified`):** A key moves to `status='verified'` once bound by at least one external anchor:
-   - **X (Twitter) post (primary default):** A public post from the organization's official X account stating the organization namespace, `key_id`, and OpenSSH SHA-256 fingerprint:
-     ```text
-     Pirate Face signing key for <org>: <key_id> SHA256:<fingerprint>
-     ```
-   - **DNS TXT record (fallback for labs not using X):** A TXT record published at `_pirateface.<domain>`:
-     ```text
-     _pirateface.<domain>. IN TXT "v=pf1; org=<org>; key_id=<key_id>; fp=SHA256:<fingerprint>"
-     ```
+2. **Anchored (`verified`):** A key moves to `status='verified'` once bound by at least one neutral external anchor. Anchors MUST NOT require mentioning Pirate Face or using any Pirate Face-specific label or subdomain prefix; proof binds the organization's X account or domain directly to the raw Ed25519 public key (`ssh-ed25519 <base64>`) or its OpenSSH `SHA256:<fingerprint>`:
+   - **X post (`x`):** A public post from the organization's official X account containing the raw Ed25519 public key (`ssh-ed25519 <base64>`) or its `SHA256:<fingerprint>`.
+   - **Web page (`web`):** Any HTTPS page on the organization's own domain (for example a docs or security page, or `/.well-known/...`) scanned for the raw Ed25519 public key or its `SHA256:<fingerprint>`.
+   - **DNS TXT record (`dns_txt`):** A neutral DNS TXT record on the organization's own domain (apex or chosen host; no `_pirateface.` prefix or Pirate Face branding required) containing the raw Ed25519 public key or its `SHA256:<fingerprint>`.
 3. **Revoked (`revoked`):** When `revoked_at` is set, the key is revoked (`key_status='revoked'`). Online verifiers MUST reject signatures made by revoked keys and display the revocation timestamp.
 
 ### HTTP API contract
@@ -111,14 +106,14 @@ An organization can hold multiple revocable signing keys over time (for key rota
   "org_namespace": "<org>",
   "domain": "<optional domain>",
   "anchor": {
-    "type": "x",
-    "url": "https://x.com/<org>/status/<id>"
+    "type": "web",
+    "url": "https://<domain>/.well-known/signing-keys.txt"
   }
 }
 ```
 
 - `pubkey` fingerprint is `SHA256:...` of the decoded OpenSSH public key blob.
-- `domain` and `anchor` are optional. `anchor.type` accepts `"x"` or `"dns_txt"` (`"dns"` accepted as an alias for `"dns_txt"`), with optional `"url"`, `"domain"`, and `"value"` fields.
+- `domain` and `anchor` are optional. `anchor.type` accepts `"x"`, `"web"`, or `"dns_txt"` (`"dns"` accepted as an alias for `"dns_txt"`), with optional `"url"`, `"domain"`, and `"value"` fields as applicable.
 - New keys stage with `status='unanchored'`.
 
 #### Read and verification endpoints

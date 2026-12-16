@@ -42,6 +42,19 @@ def _max_size(value):
     return _validate(value, int, lambda n: n >= 0, "use a whole number of GiB (0 = no limit)")
 
 
+def _dual_seed_limit(value):
+    return _validate(value, int, lambda n: n >= 0, "use a whole number of torrents (0 or more)")
+
+
+def _max_ram_gb(value):
+    return _validate(
+        value,
+        float,
+        lambda n: n >= 0 and math.isfinite(n),
+        "use a non-negative number of GiB (0 = disable RAM budget)",
+    )
+
+
 def _download_rate(value):
     return _validate(value, float, lambda n: n > 0 and math.isfinite(n), "use a positive number of MB/s")
 
@@ -360,6 +373,21 @@ def _main():
         "--dry-run",
         action="store_true",
         help="with --dual-seed: print planned hardlinks and torrent additions without modifying disk or client",
+    )
+    dual.add_argument(
+        "--limit",
+        type=_dual_seed_limit,
+        default=None,
+        metavar="N",
+        help="with --dual-seed: upgrade at most N torrents in this run, smallest first (re-run to resume)",
+    )
+    dual.add_argument(
+        "--max-ram-gb",
+        dest="max_ram_gb",
+        type=_max_ram_gb,
+        default=None,
+        metavar="GIB",
+        help="with --dual-seed: cap estimated added client RAM per run in GiB (0 disables the RAM guard; default: auto)",
     )
     trackers = s.add_argument_group("trackers")
     trackers.add_argument(

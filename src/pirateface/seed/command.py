@@ -351,6 +351,8 @@ def run(args):
                 or args.hf_cache
                 or args.dual_seed
                 or args.dry_run
+                or args.limit is not None
+                or args.max_ram_gb is not None
             ):
                 raise SeedError("--comfyui can't be combined with other seed modes")
             args.from_cache = True  # --comfyui implies --from-cache
@@ -358,6 +360,10 @@ def run(args):
             submit(args)
         elif args.dry_run and not args.dual_seed:
             raise SeedError("--dry-run needs --dual-seed")
+        elif args.limit is not None and not args.dual_seed:
+            raise SeedError("--limit needs --dual-seed")
+        elif args.max_ram_gb is not None and not args.dual_seed:
+            raise SeedError("--max-ram-gb needs --dual-seed")
         elif args.dual_seed:
             if args.repo_id and args.mine:
                 raise SeedError("--mine must not be combined with a repo")
@@ -378,7 +384,7 @@ def run(args):
                 )
             from pirateface.seed import dual_seed
 
-            dual_seed.run(args.repo_id, args.mine, args.dry_run)
+            dual_seed.run(args.repo_id, args.mine, args.dry_run, limit=args.limit, max_ram_gb=args.max_ram_gb)
         elif args.repo_id and (m := magnet.target_magnet(args.repo_id)):
             if args.revision:
                 raise SeedError("--revision can't be used with a magnet or infohash")

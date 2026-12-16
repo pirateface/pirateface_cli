@@ -1,15 +1,18 @@
 """Public-boundary tests for pf seed --dual-seed."""
 
 import contextlib
+import ctypes
 import errno
 import hashlib
 import http.server
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -839,16 +842,417 @@ class DualSeedTests(unittest.TestCase):
     def test_cli_flag_validations(self):
         cases = [
             (["seed", "--dry-run"], "--dry-run needs --dual-seed"),
+            (["seed", "--limit", "5"], "--limit needs --dual-seed"),
+            (["seed", "--max-ram-gb", "4"], "--max-ram-gb needs --dual-seed"),
             (["seed", "--dual-seed", "badrepo"], "author/model"),
             (["seed", "--dual-seed", "acme/model", "--mine"], "--mine must not be combined"),
             (["seed", "--dual-seed", "--upgrade"], "can't be combined"),
             (["seed", "--dual-seed", "--comfyui", "/tmp"], "can't be combined"),
+            (["seed", "--comfyui", "/tmp", "--limit", "1"], "can't be combined"),
+            (["seed", "--comfyui", "/tmp", "--max-ram-gb", "2"], "can't be combined"),
         ]
         for argv, expected in cases:
             with self.subTest(argv=argv), mock.patch.object(sys, "argv", ["pf", *argv]):
                 with self.assertRaises(SystemExit) as caught:
                     cli._main()
                 self.assertIn(expected, str(caught.exception))
+
+        # Invalid numeric values rejected at argparse boundary.
+        for bad_argv in (
+            ["seed", "--dual-seed", "--limit", "-1"],
+            ["seed", "--dual-seed", "--limit", "abc"],
+            ["seed", "--dual-seed", "--max-ram-gb", "-1"],
+            ["seed", "--dual-seed", "--max-ram-gb", "nan"],
+            ["seed", "--dual-seed", "--max-ram-gb", "inf"],
+        ):
+            buf = io.StringIO()
+            with (
+                self.subTest(argv=bad_argv),
+                mock.patch.object(sys, "argv", ["pf", *bad_argv]),
+                contextlib.redirect_stderr(buf),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                cli._main()
+            self.assertEqual(caught.exception.code, 2)
+
+        # Valid batch flags forward cleanly through cli._main() -> dual_seed.run().
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                ["pf", "seed", "--dual-seed", "--mine", "--dry-run", "--limit", "25", "--max-ram-gb", "3.5"],
+            ),
+            mock.patch.object(dual_seed, "run") as mock_run,
+        ):
+            cli._main()
+        mock_run.assert_called_once_with(None, True, True, limit=25, max_ram_gb=3.5)
+
+    def _build_model_fixture(self, save_dir, name, payload_size, *, include_client_size=True, rev=REV):
+        repo = f"Acme/{name}"
+        old_dir = save_dir / name
+        old_dir.mkdir(parents=True, exist_ok=True)
+        content = bytes([ord(name[0]) % 251]) * payload_size
+        (old_dir / "weights.bin").write_bytes(content)
+        v11_name = f"Acme--{name}@{rev[:12]}"
+        _v10_raw, v10_v1, v10_v2 = _make_torrent(name, [("weights.bin", content)])
+        v11_raw, v11_v1, _v11_v2 = _make_torrent(v11_name, [("weights.bin", content)], bare_pads=True)
+        row = {
+            "hash": v10_v2[:40],
+            "infohash_v1": v10_v1,
+            "infohash_v2": v10_v2,
+            "name": name,
+            "save_path": str(save_dir),
+            "content_path": str(old_dir),
+            "progress": 1.0,
+        }
+        if include_client_size:
+            row["size"] = payload_size
+            row["total_size"] = payload_size
+        status = {
+            "infohash": v10_v1,
+            "repo": repo,
+            "status": "approved",
+            "revision": rev,
+            "v11Infohash": v11_v1,
+            "servedSpec": "v1.0",
+        }
+        return {
+            "repo": repo,
+            "old_v1": v10_v1,
+            "v11_v1": v11_v1,
+            "v11_name": v11_name,
+            "v11_raw": v11_raw,
+            "row": row,
+            "status": status,
+        }
+
+    def test_smallest_first_ordering_in_mine_and_scan_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "seeds"
+            big = self._build_model_fixture(save_dir, "BigModel", 300_000)
+            mid = self._build_model_fixture(save_dir, "MidModel", 100_000)
+            small = self._build_model_fixture(save_dir, "SmallModel", 20_000)
+            unknown = self._build_model_fixture(save_dir, "UnknownSize", 50_000, include_client_size=False)
+            fixtures = [big, unknown, mid, small]
+            statuses = {f["old_v1"]: f["status"] for f in fixtures}
+            downloads = {f"/api/torrents/{f['v11_v1']}.torrent": f["v11_raw"] for f in fixtures}
+            expected_order = [small["v11_v1"], mid["v11_v1"], big["v11_v1"], unknown["v11_v1"]]
+
+            # 1) --mine mode sorts smallest payload first (unknown size last).
+            client_mine = _FakeClient([f["row"] for f in fixtures])
+            mine_rows = [{"repo": f["repo"], "infohash": f["old_v1"]} for f in fixtures]
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client_mine),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "my_torrents", return_value=mine_rows),
+                mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: statuses.get(h)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: downloads.get(p)),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+                mock.patch.object(dual_seed, "available_ram_bytes", return_value=16 * dual_seed._GIB),
+            ):
+                out, blocks = _run_captured(mine=True, dry_run=False)
+            self.assertEqual([v1 for _, _, v1 in client_mine.added], expected_order)
+            self.assertIn("smallest first", out)
+            self.assertEqual(blocks, [([("model", "4 dual-seeded, 0 already dual-seeded")], None)])
+
+            # 2) Library scan mode (omit --mine) also sorts smallest payload first.
+            save_dir2 = Path(tmp) / "seeds_scan"
+            scan_fixtures = [
+                self._build_model_fixture(save_dir2, "BigModel", 300_000),
+                self._build_model_fixture(save_dir2, "MidModel", 100_000),
+                self._build_model_fixture(save_dir2, "SmallModel", 20_000),
+            ]
+            scan_statuses = {f["old_v1"]: f["status"] for f in scan_fixtures}
+            scan_downloads = {f"/api/torrents/{f['v11_v1']}.torrent": f["v11_raw"] for f in scan_fixtures}
+            client_scan = _FakeClient([f["row"] for f in scan_fixtures])
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client_scan),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: scan_statuses.get(h)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: scan_downloads.get(p)),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+                mock.patch.object(dual_seed, "available_ram_bytes", return_value=16 * dual_seed._GIB),
+            ):
+                _out, _blocks = _run_captured(mine=False, dry_run=False)
+            self.assertEqual(
+                [v1 for _, _, v1 in client_scan.added],
+                [scan_fixtures[2]["v11_v1"], scan_fixtures[1]["v11_v1"], scan_fixtures[0]["v11_v1"]],
+            )
+
+    def test_limit_pauses_cleanly_skips_already_and_resumes_idempotently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "seeds"
+            big = self._build_model_fixture(save_dir, "Big", 300_000)
+            mid = self._build_model_fixture(save_dir, "Mid", 100_000)
+            small = self._build_model_fixture(save_dir, "Small", 20_000)
+            fixtures = [big, mid, small]
+            statuses = {f["old_v1"]: f["status"] for f in fixtures}
+            downloads = {f"/api/torrents/{f['v11_v1']}.torrent": f["v11_raw"] for f in fixtures}
+            mine_rows = [{"repo": f["repo"], "infohash": f["old_v1"]} for f in fixtures]
+            client = _FakeClient([f["row"] for f in fixtures])
+
+            patches = [
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "my_torrents", return_value=mine_rows),
+                mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: statuses.get(h)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: downloads.get(p)),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+                mock.patch.object(dual_seed, "available_ram_bytes", return_value=16 * dual_seed._GIB),
+            ]
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+
+                # --limit 0 pauses immediately without upgrading anything.
+                out0, blocks0 = _run_captured(mine=True, dry_run=False, limit=0)
+                self.assertEqual(client.added, [])
+                self.assertIn("0 dual-seeded, 0 already dual-seeded, 3 remaining", blocks0[0][0][0][1])
+                self.assertIn("reached --limit 0", out0)
+
+                # Run 1 with --limit 1 upgrades Small and pauses with 2 remaining.
+                out1, blocks1 = _run_captured(mine=True, dry_run=False, limit=1)
+                self.assertEqual([v1 for _, _, v1 in client.added], [small["v11_v1"]])
+                self.assertEqual(blocks1[0][0][0], ("model", "1 dual-seeded, 0 already dual-seeded, 2 remaining"))
+                self.assertEqual(blocks1[0][1], "pf seed --dual-seed --mine --limit 1")
+                self.assertIn("Paused: 1 upgraded, 2 remaining (reached --limit 1)", out1)
+                self.assertIn("Re-run `pf seed --dual-seed --mine --limit 1` to safely resume", out1)
+
+                # Run 2 skips Small (already) without consuming limit, upgrades Mid, pauses with 1 remaining.
+                out2, blocks2 = _run_captured(mine=True, dry_run=False, limit=1)
+                self.assertEqual([v1 for _, _, v1 in client.added], [small["v11_v1"], mid["v11_v1"]])
+                self.assertEqual(blocks2[0][0][0], ("model", "1 dual-seeded, 1 already dual-seeded, 1 remaining"))
+                self.assertIn("Paused: 1 upgraded, 1 remaining (reached --limit 1)", out2)
+
+                # Run 3 skips Small and Mid, upgrades Big, finishes cleanly with no pause.
+                out3, blocks3 = _run_captured(mine=True, dry_run=False, limit=1)
+                self.assertEqual([v1 for _, _, v1 in client.added], [small["v11_v1"], mid["v11_v1"], big["v11_v1"]])
+                self.assertEqual(blocks3, [([("model", "1 dual-seeded, 2 already dual-seeded")], None)])
+                self.assertNotIn("Paused:", out3)
+
+    def test_ram_budget_early_stop_override_disable_and_oversized_first_torrent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "seeds"
+            # Payloads: 1 MiB (4 KiB est. RAM), 2 MiB (8 KiB est. RAM), 4 MiB (16 KiB est. RAM)
+            small = self._build_model_fixture(save_dir, "Small", 1 * 1024 * 1024)
+            mid = self._build_model_fixture(save_dir, "Mid", 2 * 1024 * 1024)
+            big = self._build_model_fixture(save_dir, "Big", 4 * 1024 * 1024)
+            fixtures = [big, small, mid]
+            statuses = {f["old_v1"]: f["status"] for f in fixtures}
+            downloads = {f"/api/torrents/{f['v11_v1']}.torrent": f["v11_raw"] for f in fixtures}
+            mine_rows = [{"repo": f["repo"], "infohash": f["old_v1"]} for f in fixtures]
+            client = _FakeClient([f["row"] for f in fixtures])
+
+            budget_12kib_gb = (12 * 1024) / dual_seed._GIB
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "my_torrents", return_value=mine_rows),
+                mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: statuses.get(h)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: downloads.get(p)),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+                mock.patch.object(dual_seed, "available_ram_bytes", return_value=16 * dual_seed._GIB),
+            ):
+                # 12 KiB budget fits Small (4 KiB) + Mid (8 KiB) and pauses before Big (16 KiB).
+                out, blocks = _run_captured(mine=True, dry_run=False, max_ram_gb=budget_12kib_gb)
+                self.assertEqual([v1 for _, _, v1 in client.added], [small["v11_v1"], mid["v11_v1"]])
+                self.assertEqual(blocks[0][0][0], ("model", "2 dual-seeded, 0 already dual-seeded, 1 remaining"))
+                self.assertIn("would exceed", out)
+                self.assertIn("Paused: 2 upgraded, 1 remaining", out)
+                self.assertIn("Re-run `pf seed --dual-seed --mine", out)
+
+                # --max-ram-gb 0 disables the RAM guard and finishes Big cleanly.
+                out2, blocks2 = _run_captured(mine=True, dry_run=False, max_ram_gb=0)
+                self.assertEqual([v1 for _, _, v1 in client.added], [small["v11_v1"], mid["v11_v1"], big["v11_v1"]])
+                self.assertIn("RAM guard disabled (--max-ram-gb 0)", out2)
+                self.assertEqual(blocks2, [([("model", "1 dual-seeded, 2 already dual-seeded")], None)])
+
+            # First torrent larger than budget is still allowed (when live RAM >= floor) and pauses before #2.
+            # Also omit client size to exercise the exact-payload before_add guard inside dual_seed_one.
+            save_dir2 = Path(tmp) / "seeds_oversized"
+            t1 = self._build_model_fixture(save_dir2, "First", 1 * 1024 * 1024, include_client_size=False)
+            t2 = self._build_model_fixture(save_dir2, "Second", 1 * 1024 * 1024, include_client_size=False)
+            client2 = _FakeClient([t1["row"], t2["row"]])
+            statuses2 = {t1["old_v1"]: t1["status"], t2["old_v1"]: t2["status"]}
+            downloads2 = {
+                f"/api/torrents/{t1['v11_v1']}.torrent": t1["v11_raw"],
+                f"/api/torrents/{t2['v11_v1']}.torrent": t2["v11_raw"],
+            }
+            budget_2kib_gb = (2 * 1024) / dual_seed._GIB
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client2),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: statuses2.get(h)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: downloads2.get(p)),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+                mock.patch.object(dual_seed, "available_ram_bytes", return_value=16 * dual_seed._GIB),
+            ):
+                out_over, blocks_over = _run_captured(mine=False, dry_run=False, max_ram_gb=budget_2kib_gb)
+            self.assertEqual([v1 for _, _, v1 in client2.added], [t1["v11_v1"]])
+            self.assertEqual(blocks_over[0][0][0], ("model", "1 dual-seeded, 0 already dual-seeded, 1 remaining"))
+            self.assertIn("allowing 1 torrent so this batch makes progress", out_over)
+            self.assertFalse((save_dir2 / t2["v11_name"]).exists())
+
+    def test_live_ram_safety_floor_pauses_at_start_and_mid_run_and_fallback_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "seeds"
+            t1 = self._build_model_fixture(save_dir, "One", 50_000)
+            t2 = self._build_model_fixture(save_dir, "Two", 100_000)
+            statuses = {t1["old_v1"]: t1["status"], t2["old_v1"]: t2["status"]}
+            downloads = {
+                f"/api/torrents/{t1['v11_v1']}.torrent": t1["v11_raw"],
+                f"/api/torrents/{t2['v11_v1']}.torrent": t2["v11_raw"],
+            }
+
+            # 1) Critically low RAM at start (< 2 GiB safety floor) pauses with 0 upgraded.
+            client_low = _FakeClient([t1["row"], t2["row"]])
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client_low),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: statuses.get(h)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: downloads.get(p)),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+                mock.patch.object(dual_seed, "available_ram_bytes", return_value=int(1.5 * dual_seed._GIB)),
+            ):
+                out_low, blocks_low = _run_captured(mine=False, dry_run=False)
+            self.assertEqual(client_low.added, [])
+            self.assertEqual(blocks_low[0][0][0], ("model", "0 dual-seeded, 0 already dual-seeded, 2 remaining"))
+            self.assertIn("below the 2.00 GiB safety floor", out_low)
+            self.assertIn("--max-ram-gb 0", out_low)
+
+            # 2) Live RAM drops below safety floor between torrent #1 and torrent #2.
+            client_drop = _FakeClient([t1["row"], t2["row"]])
+            ram_readings = iter([8 * dual_seed._GIB, 8 * dual_seed._GIB, int(1.5 * dual_seed._GIB)])
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client_drop),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: statuses.get(h)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: downloads.get(p)),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+                mock.patch.object(dual_seed, "available_ram_bytes", side_effect=lambda: next(ram_readings)),
+            ):
+                out_drop, blocks_drop = _run_captured(mine=False, dry_run=False)
+            self.assertEqual([v1 for _, _, v1 in client_drop.added], [t1["v11_v1"]])
+            self.assertEqual(blocks_drop[0][0][0], ("model", "1 dual-seeded, 0 already dual-seeded, 1 remaining"))
+            self.assertIn("dropped below the 2.00 GiB safety floor", out_drop)
+
+            # 3) Fallback 4 GiB budget when available_ram_bytes() returns None.
+            with mock.patch.object(dual_seed, "available_ram_bytes", return_value=None):
+                budget, floor, avail, source = dual_seed._ram_plan(None)
+            self.assertEqual((budget, floor, avail, source), (4 * dual_seed._GIB, 2 * dual_seed._GIB, None, "fallback"))
+
+            # Auto budget math checks (50% of MemAvailable, respecting headroom and floor/cap).
+            for avail_gb, expected_gb in ((3, 1), (8, 4), (16, 8), (64, 16)):
+                with mock.patch.object(dual_seed, "available_ram_bytes", return_value=avail_gb * dual_seed._GIB):
+                    budget, _floor, _avail, source = dual_seed._ram_plan(None)
+                self.assertEqual(source, "auto")
+                self.assertEqual(budget, expected_gb * dual_seed._GIB)
+
+    def test_dry_run_reflects_smallest_first_ram_impact_and_batch_pause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "seeds"
+            big = self._build_model_fixture(save_dir, "Big", 4 * 1024 * 1024)
+            mid = self._build_model_fixture(save_dir, "Mid", 2 * 1024 * 1024)
+            small = self._build_model_fixture(save_dir, "Small", 1 * 1024 * 1024)
+            fixtures = [big, mid, small]
+            statuses = {f["old_v1"]: f["status"] for f in fixtures}
+            downloads = {f"/api/torrents/{f['v11_v1']}.torrent": f["v11_raw"] for f in fixtures}
+            mine_rows = [{"repo": f["repo"], "infohash": f["old_v1"]} for f in fixtures]
+            client = _FakeClient([f["row"] for f in fixtures])
+
+            budget_12kib_gb = (12 * 1024) / dual_seed._GIB
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client),
+                mock.patch.object(dual_seed, "read_key", return_value="pfct_test"),
+                mock.patch.object(api, "my_torrents", return_value=mine_rows),
+                mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: statuses.get(h)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: downloads.get(p)),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+                mock.patch.object(dual_seed, "available_ram_bytes", return_value=16 * dual_seed._GIB),
+            ):
+                # RAM-budget dry-run preview: plans Small then Mid, stops before Big without touching disk/client.
+                out_ram, blocks_ram = _run_captured(mine=True, dry_run=True, max_ram_gb=budget_12kib_gb)
+                self.assertIn("smallest first", out_ram)
+                self.assertIn("est. client RAM +4.0 KiB", out_ram)
+                self.assertIn("est. client RAM +8.0 KiB (batch total 12.0 KiB)", out_ram)
+                self.assertIn("Estimated batch RAM impact: +12.0 KiB across 2 torrent(s) (3.0 MiB payload)", out_ram)
+                self.assertLess(out_ram.index("Acme/Small"), out_ram.index("Acme/Mid"))
+                self.assertNotIn("would add the v1.1 torrent Acme--Big", out_ram)
+                self.assertEqual(blocks_ram[0][0][0], ("model", "2 planned, 0 already dual-seeded, 1 remaining"))
+                self.assertTrue(blocks_ram[0][0][2][1].startswith("would pause:"))
+                self.assertIn("Dry-run stopped at batch boundary", out_ram)
+                self.assertEqual(client.added, [])
+                for f in fixtures:
+                    self.assertFalse((save_dir / f["v11_name"]).exists())
+
+                # --limit dry-run preview: plans Small only, stops before Mid and Big.
+                out_lim, blocks_lim = _run_captured(mine=True, dry_run=True, limit=1)
+                self.assertIn("limit 1", out_lim)
+                self.assertEqual(blocks_lim[0][0][0], ("model", "1 planned, 0 already dual-seeded, 2 remaining"))
+                self.assertEqual(blocks_lim[0][1], "pf seed --dual-seed --mine --limit 1")
+                self.assertIn("would pause: reached --limit 1", blocks_lim[0][0][2][1])
+                self.assertEqual(client.added, [])
+
+    def test_cross_platform_ram_detection_helpers(self):
+        # 1) RAM estimation math (~4 MiB per GiB of payload).
+        self.assertEqual(dual_seed.estimate_ram_bytes(0), 0)
+        self.assertEqual(dual_seed.estimate_ram_bytes(1 * dual_seed._GIB), 4 * dual_seed._MIB)
+        self.assertEqual(dual_seed.estimate_ram_bytes(60 * dual_seed._GIB), 240 * dual_seed._MIB)
+
+        # 2) Linux /proc/meminfo parsing (MemAvailable and MemFree+Buffers+Cached fallback).
+        with tempfile.TemporaryDirectory() as tmp:
+            meminfo = Path(tmp) / "meminfo"
+            meminfo.write_text(
+                "MemTotal:       32000000 kB\nMemFree:         1000000 kB\nMemAvailable:   16000000 kB\n"
+            )
+            self.assertEqual(dual_seed._linux_available_ram_bytes(meminfo), 16_000_000 * 1024)
+
+            meminfo_old = Path(tmp) / "meminfo_old"
+            meminfo_old.write_text("MemFree:  1000 kB\nBuffers:  500 kB\nCached:  2500 kB\n")
+            self.assertEqual(dual_seed._linux_available_ram_bytes(meminfo_old), 4000 * 1024)
+
+        # 3) macOS vm_stat output parsing and sysctl hw.pagesize fallback.
+        vm_stat_sample = (
+            "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+            "Pages free:                               100000.\n"
+            "Pages active:                             200000.\n"
+            "Pages inactive:                           150000.\n"
+            "Pages speculative:                         50000.\n"
+        )
+        self.assertEqual(dual_seed._parse_macos_vm_stat(vm_stat_sample), 300_000 * 16384)
+        vm_stat_no_header = "Pages free: 100.\nPages inactive: 200.\n"
+        with mock.patch.object(
+            subprocess,
+            "run",
+            side_effect=[
+                subprocess.CompletedProcess(["vm_stat"], 0, stdout=vm_stat_no_header, stderr=""),
+                subprocess.CompletedProcess(["sysctl", "-n", "hw.pagesize"], 0, stdout="4096\n", stderr=""),
+            ],
+        ):
+            self.assertEqual(dual_seed._macos_available_ram_bytes(), 300 * 4096)
+
+        # 4) Windows GlobalMemoryStatusEx via mocked ctypes.windll.kernel32.
+        seen_lengths = []
+
+        def fake_global_mem(ptr):
+            struct_obj = ptr._obj
+            seen_lengths.append(struct_obj.dwLength)
+            struct_obj.ullAvailPhys = 12 * dual_seed._GIB
+            return 1
+
+        fake_windll = types.SimpleNamespace(kernel32=types.SimpleNamespace(GlobalMemoryStatusEx=fake_global_mem))
+        with mock.patch.object(ctypes, "windll", fake_windll, create=True):
+            self.assertEqual(dual_seed._windows_available_ram_bytes(), 12 * dual_seed._GIB)
+        self.assertEqual(seen_lengths, [64])
+
+        # 5) Clean None fallback on probe error or unknown platform.
+        with mock.patch.object(sys, "platform", "freebsd14"):
+            self.assertIsNone(dual_seed.available_ram_bytes())
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(dual_seed, "_linux_available_ram_bytes", side_effect=OSError("no proc")),
+        ):
+            self.assertIsNone(dual_seed.available_ram_bytes())
 
 
 if __name__ == "__main__":

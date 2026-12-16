@@ -74,6 +74,8 @@ def _normalize(row):
         "save_path": row.get("output_dir") or "",
         "state": row.get("state") or "",
         "progress": progress,
+        "size": total,
+        "total_size": total,
         "amount_left": 0 if completed else max(0, wanted - wanted_verified),
         "last_error": row.get("last_error"),
     }

@@ -137,6 +137,8 @@ class SpillClientTests(unittest.TestCase):
             self.assertEqual(len(entries), 2)
             self.assertLess(entries[0]["progress"], 1)
             self.assertEqual(entries[0]["amount_left"], 10)
+            self.assertEqual(entries[0]["size"], 100)
+            self.assertEqual(entries[0]["total_size"], 100)
             self.assertEqual(entries[1]["progress"], 1)
             self.assertEqual(entries[1]["amount_left"], 0)
             self.assertEqual(client.find(v1.upper())["hash"], "tid-incomplete")

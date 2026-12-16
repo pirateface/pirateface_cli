@@ -137,16 +137,19 @@ def _clean_btmh(raw: str | None) -> str | None:
     try:
         return normalize_btmh(raw)
     except ValueError:
-        return None
+        # Preserve malformed btmh verbatim so downstream policy fails closed instead of skipping the check.
+        return raw
 
 
-def _parse_row(
-    row: dict, *, from_torrents: bool = False, default_pubkey: str | None = None, default_fp: str | None = None
-) -> RemoteSignature | None:
+def _parse_row(row: dict, *, from_torrents: bool = False) -> RemoteSignature | None:
     sig = _s(row.get("sshsig"))
-    fp = _s(row.get("fingerprint")) or default_fp
-    key_id = _s(row.get("signingKeyId") if from_torrents else row.get("key_id")) or _s(row.get("key_id")) or fp
-    if not sig and not from_torrents and default_pubkey is None:
+    fp = _s(row.get("fingerprint"))
+    key_id = (
+        _s(row.get("signingKeyId") if from_torrents else row.get("signing_key_id") or row.get("key_id"))
+        or _s(row.get("key_id"))
+        or fp
+    )
+    if not sig and not from_torrents:
         return None
     if from_torrents and not sig and not key_id:
         return None
@@ -154,14 +157,20 @@ def _parse_row(
     revoked_at = _s(row.get("revoked_at"))
     raw_status = _s(row.get("key_status") or row.get("status"))
     anchor_type = _norm_anchor_type(_s(anchor.get("type") or row.get("anchorType") or row.get("anchor_type")))
-    anchor_ref = _s(anchor.get("url") or anchor.get("domain") or anchor.get("value") or row.get("anchorProof"))
+    anchor_ref = _s(
+        anchor.get("url")
+        or anchor.get("domain")
+        or anchor.get("value")
+        or row.get("anchor_proof")
+        or row.get("anchorProof")
+    )
     return RemoteSignature(
         signature=sig,
         key_id=key_id,
         org_namespace=_s(row.get("orgNamespace") if from_torrents else row.get("org_namespace"))
         or _s(row.get("org_namespace")),
         domain=_s(row.get("domain") or anchor.get("domain")),
-        public_key=_s(row.get("pubkey")) or default_pubkey,
+        public_key=_s(row.get("public_key") or row.get("pubkey")),
         fingerprint=fp,
         valid_from=_s(row.get("valid_from")),
         revoked_at=revoked_at,
@@ -276,49 +285,24 @@ def _sig_rows(body: object) -> list[dict]:
 
 
 def fetch_signatures(repo: str, rev: str, *, btmh: str | None = None) -> list[RemoteSignature]:
-    """Fetch full signatures from GET /api/signatures, falling back to GET /api/torrents on 404/405 or empty."""
+    """Fetch full signatures from GET /api/signatures; fall back to /api/torrents only on 404/405."""
     query = urllib.parse.urlencode({"btmh": btmh} if btmh else {"repo": repo, "rev": rev})
     status, body = _get(f"{SIGNATURES_ENDPOINT}?{query}", "fetch signatures")
     if 200 <= status < 300:
-        if parsed := [sig for row in _sig_rows(body) if (sig := _parse_row(row)) is not None]:
-            return parsed
-    elif status not in (404, 405):
+        return [sig for row in _sig_rows(body) if (sig := _parse_row(row)) is not None]
+    if status not in (404, 405):
         raise RuntimeError(f"provenance API error (HTTP {status}: {_err_text(body, 'request refused')})")
 
-    # Fallback: /api/torrents embeds server-verified camelCase summary rows (no sshsig/pubkey/status).
+    # Diagnostic fallback when GET /api/signatures is not mounted (404/405).
     try:
         t_status, t_body = _get(
             f"{TORRENTS_ENDPOINT}?{urllib.parse.urlencode({'repo': repo, 'revision': rev})}", "torrents"
         )
     except RuntimeError:
-        if status in (404, 405):
-            return []
-        raise
+        return []
     if 200 <= t_status < 300 and isinstance(t_body, dict):
+        t_repo = _s(t_body.get("repoId"))
         t_rev = _s(t_body.get("revision") or t_body.get("rev"))
-        if not t_rev or t_rev.lower() == rev.lower():
+        if t_repo == repo and (not t_rev or t_rev.lower() == rev.lower()):
             return [sig for row in _sig_rows(t_body) if (sig := _parse_row(row, from_torrents=True)) is not None]
     return []
-
-
-def fetch_key_status(*, fingerprint: str, public_key: str, org_namespace: str | None = None) -> RemoteSignature | None:
-    """Look up key anchor/revocation status via GET /api/signing-keys; returns None on 404/405."""
-    query = urllib.parse.urlencode({"fingerprint": fingerprint, **({"org": org_namespace} if org_namespace else {})})
-    status, body = _get(f"{KEYS_ENDPOINT}?{query}", "key lookup")
-    if status in (404, 405):
-        return None
-    if status >= 400:
-        raise RuntimeError(f"key lookup failed (HTTP {status}: {_err_text(body, 'request refused')})")
-    items = body if isinstance(body, list) else body.get("keys") if isinstance(body, dict) else None
-    rows = (
-        [r for r in items if isinstance(r, dict)]
-        if isinstance(items, list)
-        else ([body] if isinstance(body, dict) else [])
-    )
-    for row in rows:
-        row_pub = _s(row.get("pubkey"))
-        row_fp = _s(row.get("fingerprint") or row.get("key_id"))
-        if (row_pub and row_pub != public_key) or (not row_pub and row_fp and row_fp != fingerprint):
-            continue
-        return _parse_row(row, default_pubkey=public_key, default_fp=fingerprint)
-    return None

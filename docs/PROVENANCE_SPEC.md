@@ -74,14 +74,14 @@ An organization can hold multiple revocable signing keys over time (for key rota
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `key_id` | string | Key fingerprint (`SHA256:...` of the `pubkey` wire blob). |
+| `signing_key_id` / `key_id` | string | Key identifier / fingerprint (`SHA256:...` of the public key wire blob). |
 | `org_namespace` | string | Organization namespace claimed by the key (e.g. `acme`). |
 | `domain` | string (optional) | Organization domain used for web or DNS TXT anchoring (e.g. `acme.ai`). |
-| `pubkey` | string | OpenSSH Ed25519 public key (`ssh-ed25519 <base64>`). |
+| `public_key` (`pubkey` on POST) | string | OpenSSH Ed25519 public key (`ssh-ed25519 <base64>`). |
 | `valid_from` | ISO-8601 UTC | Timestamp from which the key is valid. |
 | `revoked_at` | ISO-8601 UTC or null | Timestamp when the key was revoked, or `null` if active. |
 | `key_status` | enum | One of `verified`, `unanchored`, or `revoked`. |
-| `anchor` | object or null | External anchor object: `{"type": "x" \| "web" \| "dns_txt", "url"?, "domain"?, "value"?}` (`"dns"` accepted as an alias for `"dns_txt"`). |
+| `anchor_type` / `anchor_proof` | string or null | External anchor kind (`x`, `web`, or `dns_txt`) and proof URL/domain/value (or structured `anchor` object on POST). |
 
 ### Lifecycle and trust semantics
 
@@ -118,18 +118,18 @@ An organization can hold multiple revocable signing keys over time (for key rota
 
 #### Read and verification endpoints
 
-- **`GET /api/signatures?btmh=<64-hex>`** or **`GET /api/signatures?repo=<org>/<repo>&rev=<rev>`**: returns all matching signatures with full `sshsig`, `pubkey`, `key_status` (`verified` | `unanchored` | `revoked`), and `revoked_at` (so `pf verify` performs full local cryptographic verification and distinguishes revoked and unanchored keys from missing signatures), plus `allowed_signers` lines for `verified` keys only (`-I <org_namespace> -n pirateface-v1`).
-- **`GET /api/torrents`**: exposes server-verified (`status='verified'`) signature summaries (`signingKeyId`, `orgNamespace`, `domain`, `fingerprint`, `anchorType`, `anchorProof`, `btmh`, `signedAt`) alongside torrent metadata.
+- **`GET /api/signatures?btmh=<64-hex>`** or **`GET /api/signatures?repo=<org>/<repo>&rev=<rev>`**: returns all matching signatures with full `sshsig`, `public_key`, `signing_key_id`, `fingerprint`, `org_namespace`, `key_status` (`verified` | `unanchored` | `revoked`), `revoked_at`, `anchor_type`, and `anchor_proof` (so `pf verify` performs full local cryptographic verification and distinguishes revoked and unanchored keys from missing signatures), plus `allowed_signers` lines for `verified` keys only (`-I <org_namespace> -n pirateface-v1`).
+- **`GET /api/torrents`**: exposes server-verified (`status='verified'`) signature summaries (`signingKeyId`, `orgNamespace`, `domain`, `fingerprint`, `anchorType`, `anchorProof`, `btmh`, `signedAt`) alongside torrent metadata. Because these summary rows omit `sshsig` and `public_key`, a client MUST NOT report them as cryptographically verified.
 
 ### Online verification rules
 
 When verifying online, a verifier MUST check all of the following before reporting a release as verified:
 
 1. The SSHSIG parses cleanly as `ssh-ed25519` in namespace `pirateface-v1`.
-2. The public key embedded in the SSHSIG matches the key record returned for `pubkey`.
-3. `ssh-keygen -Y verify` succeeds over the exact canonical payload bytes for `<org>/<repo>`, `<revision>`, and `<v1.1_btmh>`.
-4. If the key record carries `org_namespace`, it matches `<org>` from `repo=<org>/<repo>` (case-insensitive).
-5. `revoked_at` is null (not revoked) and `valid_from` is not in the future.
+2. The public key and fingerprint embedded in the SSHSIG match the non-empty `public_key` (and `fingerprint`, when present) returned by the API; verifiers MUST NOT fall back to verifying against a self-embedded key alone.
+3. `ssh-keygen -Y verify` succeeds over the exact canonical payload bytes for `<org>/<repo>`, `<revision>`, and `<v1.1_btmh>` with an empty SSHSIG `reserved` field.
+4. Both `org_namespace` and `btmh` are present and match `<org>` (case-insensitive) and `<v1.1_btmh>` respectively.
+5. `revoked_at` is null (not revoked) and `valid_from` (if present) is a valid ISO-8601 timestamp not in the future.
 6. `key_status` is `verified` (anchored). If the signature is cryptographically valid but `key_status` is `unanchored`, the verifier MUST flag it explicitly as unanchored/unverified and MUST NOT report it as anchored.
 
 ## 4. Offline Verification with Stock OpenSSH

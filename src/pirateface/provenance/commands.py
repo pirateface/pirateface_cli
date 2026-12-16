@@ -52,8 +52,11 @@ def run_keygen(args) -> int:
         )
         if reg.registered:
             if reg.key_id and reg.key_id != key_id:
-                key_id = reg.key_id
-                allowed_line = sshsig.format_allowed_signers(org or key_id, kp.public_key)
+                try:
+                    allowed_line = sshsig.format_allowed_signers(org or reg.key_id, kp.public_key)
+                    key_id = reg.key_id
+                except ValueError:
+                    pass
             status_label = f"{reg.status} (staged)" if reg.status == "unanchored" else reg.status
         else:
             status_label = f"unanchored (local only; registration skipped: {reg.reason})"

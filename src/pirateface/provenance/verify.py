@@ -62,7 +62,17 @@ def _evaluate_policy(
     fingerprint: str | None,
     signature_valid: bool | None,
 ) -> dict:
-    if record.btmh and record.btmh != expected_btmh:
+    if not record.btmh:
+        return _outcome(
+            record,
+            verified=False,
+            signature_valid=signature_valid,
+            status="invalid",
+            fingerprint=fingerprint,
+            detail="signature record is missing btmh",
+            revoked_at=record.revoked_at,
+        )
+    if record.btmh != expected_btmh:
         return _outcome(
             record,
             verified=False,
@@ -72,7 +82,17 @@ def _evaluate_policy(
             detail=f"signature record btmh {record.btmh} does not match expected v1.1 btmh {expected_btmh}",
             revoked_at=record.revoked_at,
         )
-    if record.org_namespace and record.org_namespace.lower() != repo_org.lower():
+    if not record.org_namespace:
+        return _outcome(
+            record,
+            verified=False,
+            signature_valid=signature_valid,
+            status="invalid",
+            fingerprint=fingerprint,
+            detail="signature record is missing org_namespace",
+            revoked_at=record.revoked_at,
+        )
+    if record.org_namespace.lower() != repo_org.lower():
         return _outcome(
             record,
             verified=False,
@@ -93,30 +113,41 @@ def _evaluate_policy(
             revoked_at=record.revoked_at,
             detail=f"key was revoked at {record.revoked_at}" if record.revoked_at else "key is revoked",
         )
-    valid_from = _parse_iso_utc(record.valid_from)
-    if valid_from and valid_from > datetime.now(UTC):
+    if record.valid_from:
+        valid_from = _parse_iso_utc(record.valid_from)
+        if valid_from is None:
+            return _outcome(
+                record,
+                verified=False,
+                signature_valid=signature_valid,
+                status="invalid",
+                fingerprint=fingerprint,
+                detail=f"unparseable valid_from timestamp {record.valid_from!r}",
+                revoked_at=record.revoked_at,
+            )
+        if valid_from > datetime.now(UTC):
+            return _outcome(
+                record,
+                verified=False,
+                signature_valid=signature_valid,
+                status="not_yet_valid",
+                fingerprint=fingerprint,
+                detail=f"key is not valid until {record.valid_from}",
+            )
+    if signature_valid is None:
         return _outcome(
             record,
             verified=False,
-            signature_valid=signature_valid,
-            status="not_yet_valid",
+            signature_valid=None,
+            status="unverifiable_summary",
             fingerprint=fingerprint,
-            detail=f"key is not valid until {record.valid_from}",
+            anchor_status=record.anchor_status,
+            detail="server summary only; no sshsig/pubkey returned for cryptographic verification",
         )
     if record.anchor_status == "anchored":
         anchor_desc = record.anchor_type or "external anchor"
         if record.anchor_ref:
             anchor_desc = f"{anchor_desc} ({record.anchor_ref})"
-        if signature_valid is None:
-            return _outcome(
-                record,
-                verified=True,
-                signature_valid=None,
-                status="server_verified",
-                fingerprint=fingerprint,
-                anchor_status="anchored",
-                detail=f"server-verified via /api/torrents ({anchor_desc}; no sshsig returned for local crypto verify)",
-            )
         return _outcome(
             record,
             verified=True,
@@ -145,7 +176,7 @@ def _evaluate_remote(
     *,
     identity: str | None = None,
 ) -> dict:
-    # /api/torrents summary rows omit sshsig/pubkey and are already filtered server-side to status='verified'.
+    # Summary-only /api/torrents rows omit sshsig/public_key and cannot be cryptographically verified.
     if not record.signature:
         return _evaluate_policy(record, repo_org, expected_btmh, fingerprint=record.fingerprint, signature_valid=None)
     try:
@@ -170,31 +201,50 @@ def _evaluate_remote(
             detail=f"signature namespace is {parsed.namespace!r}, expected {NAMESPACE!r}",
             revoked_at=record.revoked_at,
         )
-    if record.public_key:
-        try:
-            canonical_record_pub, _ = sshsig.parse_public_key(record.public_key)
-        except ValueError as e:
-            return _outcome(
-                record,
-                verified=False,
-                signature_valid=False,
-                status="invalid",
-                fingerprint=parsed.fingerprint,
-                detail=f"invalid API pubkey: {e}",
-                revoked_at=record.revoked_at,
-            )
-        if canonical_record_pub != parsed.public_key:
-            return _outcome(
-                record,
-                verified=False,
-                signature_valid=False,
-                status="key_mismatch",
-                fingerprint=parsed.fingerprint,
-                detail="SSHSIG embedded public key does not match API key record",
-                revoked_at=record.revoked_at,
-            )
+    if not record.public_key:
+        return _outcome(
+            record,
+            verified=False,
+            signature_valid=False,
+            status="invalid",
+            fingerprint=parsed.fingerprint,
+            detail="API signature record is missing public_key",
+            revoked_at=record.revoked_at,
+        )
+    try:
+        canonical_record_pub, _ = sshsig.parse_public_key(record.public_key)
+    except ValueError as e:
+        return _outcome(
+            record,
+            verified=False,
+            signature_valid=False,
+            status="invalid",
+            fingerprint=parsed.fingerprint,
+            detail=f"invalid API public_key: {e}",
+            revoked_at=record.revoked_at,
+        )
+    if canonical_record_pub != parsed.public_key:
+        return _outcome(
+            record,
+            verified=False,
+            signature_valid=False,
+            status="key_mismatch",
+            fingerprint=parsed.fingerprint,
+            detail="SSHSIG embedded public key does not match API key record",
+            revoked_at=record.revoked_at,
+        )
+    if record.fingerprint and record.fingerprint != parsed.fingerprint:
+        return _outcome(
+            record,
+            verified=False,
+            signature_valid=False,
+            status="key_mismatch",
+            fingerprint=parsed.fingerprint,
+            detail="SSHSIG fingerprint does not match API key record",
+            revoked_at=record.revoked_at,
+        )
     principal = identity or record.org_namespace or record.key_id or "signer"
-    ver = sshsig.verify_public_key(payload_bytes, record.signature, parsed.public_key, identity=principal)
+    ver = sshsig.verify_public_key(payload_bytes, record.signature, canonical_record_pub, identity=principal)
     if not ver.ok:
         return _outcome(
             record,
@@ -208,13 +258,21 @@ def _evaluate_remote(
     return _evaluate_policy(record, repo_org, expected_btmh, fingerprint=parsed.fingerprint, signature_valid=True)
 
 
-def _verify_local(args, repo: str, rev: str, btmh: str, payload_bytes: bytes) -> int:
+def _verify_local(args, repo: str, rev: str, repo_org: str, btmh: str, payload_bytes: bytes) -> int:
     sig_text = _read_signature_file(args.signature)
     if args.allowed_signers:
-        res = sshsig.verify_allowed_signers(payload_bytes, sig_text, Path(args.allowed_signers), identity=args.identity)
+        as_path = Path(args.allowed_signers)
+        if args.identity:
+            res = sshsig.verify_allowed_signers(payload_bytes, sig_text, as_path, identity=args.identity)
+        else:
+            res = sshsig.verify_allowed_signers(payload_bytes, sig_text, as_path, identity=repo_org)
+            if not res.ok and repo_org.lower() != repo_org:
+                alt = sshsig.verify_allowed_signers(payload_bytes, sig_text, as_path, identity=repo_org.lower())
+                if alt.ok:
+                    res = alt
     else:
         pubkey = sshsig.read_public_key_arg(args.key)
-        res = sshsig.verify_public_key(payload_bytes, sig_text, pubkey, identity=args.identity or "signer")
+        res = sshsig.verify_public_key(payload_bytes, sig_text, pubkey, identity=args.identity or repo_org)
     report = {
         "mode": "offline" if args.offline else "local",
         "repo": repo,
@@ -246,18 +304,33 @@ def _verify_local(args, repo: str, rev: str, btmh: str, payload_bytes: bytes) ->
     return 0 if res.ok else 1
 
 
+def _match_remote_key(rows: list[api.RemoteSignature], parsed: sshsig.ParsedSignature) -> api.RemoteSignature | None:
+    for row in rows:
+        if row.public_key:
+            try:
+                canonical_pub, _ = sshsig.parse_public_key(row.public_key)
+            except ValueError:
+                continue
+            if canonical_pub == parsed.public_key:
+                return row
+        elif row.fingerprint and row.fingerprint == parsed.fingerprint:
+            return row
+    return None
+
+
 def _load_online_records(args, repo: str, rev: str, repo_org: str, btmh: str) -> list[api.RemoteSignature]:
+    remote_rows = api.fetch_signatures(repo, rev, btmh=btmh)
     if not args.signature:
-        return api.fetch_signatures(repo, rev, btmh=btmh)
+        return remote_rows
     sig_text = _read_signature_file(args.signature)
     parsed = sshsig.parse_sshsig(sig_text)
-    meta = api.fetch_key_status(fingerprint=parsed.fingerprint, public_key=parsed.public_key, org_namespace=repo_org)
-    if meta is None:
+    matched = _match_remote_key(remote_rows, parsed)
+    if matched is None:
         return [
             api.RemoteSignature(
                 signature=sig_text,
                 key_id=args.identity or parsed.fingerprint,
-                org_namespace=None,
+                org_namespace=repo_org,
                 domain=None,
                 public_key=parsed.public_key,
                 fingerprint=parsed.fingerprint,
@@ -272,17 +345,17 @@ def _load_online_records(args, repo: str, rev: str, repo_org: str, btmh: str) ->
     return [
         api.RemoteSignature(
             signature=sig_text,
-            key_id=meta.key_id,
-            org_namespace=meta.org_namespace,
-            domain=meta.domain,
-            public_key=meta.public_key,
-            fingerprint=parsed.fingerprint,
-            valid_from=meta.valid_from,
-            revoked_at=meta.revoked_at,
-            anchor_status=meta.anchor_status,
-            anchor_type=meta.anchor_type,
-            anchor_ref=meta.anchor_ref,
-            btmh=btmh,
+            key_id=matched.key_id,
+            org_namespace=matched.org_namespace,
+            domain=matched.domain,
+            public_key=matched.public_key,
+            fingerprint=matched.fingerprint,
+            valid_from=matched.valid_from,
+            revoked_at=matched.revoked_at,
+            anchor_status=matched.anchor_status,
+            anchor_type=matched.anchor_type,
+            anchor_ref=matched.anchor_ref,
+            btmh=matched.btmh,
         )
     ]
 
@@ -317,14 +390,16 @@ def _verify_online(args, repo: str, rev: str, repo_org: str, btmh: str, payload_
     verified_rows = [item for item in outcomes if item["verified"]]
     unanchored = [item for item in outcomes if item["status"] == "unanchored"]
     revoked = [item for item in outcomes if item["status"] == "revoked"]
+    summaries = [item for item in outcomes if item["status"] == "unverifiable_summary"]
 
     if verified_rows:
-        primary = next((item for item in verified_rows if item["status"] == "anchored"), verified_rows[0])
-        overall_status = primary["status"]
+        primary, overall_status = verified_rows[0], "anchored"
     elif unanchored:
         primary, overall_status = unanchored[0], "unanchored"
     elif revoked:
         primary, overall_status = revoked[0], "revoked"
+    elif summaries:
+        primary, overall_status = summaries[0], "unverifiable_summary"
     else:
         primary, overall_status = outcomes[0], outcomes[0]["status"]
 
@@ -342,9 +417,11 @@ def _verify_online(args, repo: str, rev: str, repo_org: str, btmh: str, payload_
     else:
         labels = {
             "anchored": f"VERIFIED (anchored: {primary['detail']})",
-            "server_verified": f"VERIFIED ({primary['detail']})",
             "unanchored": "UNANCHORED (unverified key; signature cryptographically valid, key is NOT anchored)",
             "revoked": f"REVOKED ({primary['detail']})",
+            "unverifiable_summary": (
+                "UNVERIFIED (server summary only; no sshsig/pubkey returned for cryptographic verification)"
+            ),
         }
         anchor_line = primary.get("anchor_status")
         if primary.get("anchor_type") and primary.get("anchor_ref"):
@@ -382,5 +459,5 @@ def run_verify(args) -> int:
     btmh = resolve_btmh(args, repo, rev, offline=args.offline)
     payload_bytes = canonical_payload(repo, rev, btmh)
     if args.offline or (args.signature and local_trust):
-        return _verify_local(args, repo, rev, btmh, payload_bytes)
+        return _verify_local(args, repo, rev, repo_org, btmh, payload_bytes)
     return _verify_online(args, repo, rev, repo_org, btmh, payload_bytes)

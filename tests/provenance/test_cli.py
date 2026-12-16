@@ -5,12 +5,14 @@ real Packing Standard v1.1 torrents, and a local loopback HTTP server with zero 
 internal helpers.
 """
 
+import base64
 import http.server
 import json
 import os
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -188,6 +190,20 @@ class ProvenanceCliTests(unittest.TestCase):
             self.assertEqual(srv.requests[0]["body"]["status"], "unanchored")
             self.assertTrue(srv.requests[0]["body"]["pubkey"].startswith("ssh-ed25519 "))
 
+        # Hostile server returning whitespace/newline in key_id must not inject into allowed_signers.
+        def hostile_handle(req):
+            if req["method"] == "POST" and req["path"] == "/api/signing-keys":
+                return 201, {"key_id": 'bad\nevil namespaces="pirateface-v1"', "status": "unanchored"}
+            return 404, {"error": "not found"}
+
+        with _LocalApiServer(hostile_handle) as srv:
+            key_path = self.root / "hostile_ed25519"
+            proc = self._pf("keygen", "--out", str(key_path), api_url=srv.url)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            out = proc.stdout.decode("utf-8")
+            self.assertTrue(_extract_field(out, "key_id").startswith("SHA256:"))
+            self.assertNotIn("evil", out)
+
     def test_sign_and_verify_offline_interop_with_stock_ssh_keygen(self):
         key_path = self.root / "lab_ed25519"
         kg = self._pf("keygen", "--org", "acme", "--out", str(key_path), "--offline")
@@ -348,13 +364,51 @@ class ProvenanceCliTests(unittest.TestCase):
         )
         self.assertNotEqual(ver_wrong_ns.returncode, 0)
 
-    def test_verify_offline_accepts_signature_created_by_stock_ssh_keygen(self):
+        # Non-empty SSHSIG reserved field must be rejected locally (matches backend + PROTOCOL.sshsig).
+        sig_lines = [line.strip() for line in sig_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        raw = base64.b64decode("".join(sig_lines[1:-1]))
+        off = 10  # b"SSHSIG" + uint32 version
+        parts = []
+        for _ in range(5):
+            (ln,) = struct.unpack_from(">I", raw, off)
+            parts.append(raw[off + 4 : off + 4 + ln])
+            off += 4 + ln
+        parts[2] = b"non-empty-reserved"
+        repacked = raw[:10] + b"".join(struct.pack(">I", len(p)) + p for p in parts)
+        bad_reserved_sig = self.root / "bad_reserved.sig"
+        bad_reserved_sig.write_text(
+            "-----BEGIN SSH SIGNATURE-----\n"
+            + base64.b64encode(repacked).decode("ascii")
+            + "\n-----END SSH SIGNATURE-----\n",
+            encoding="utf-8",
+        )
+        ver_reserved = self._pf(
+            "verify",
+            REPO,
+            "--rev",
+            REV,
+            "--btmh",
+            BTMH_V11,
+            "--signature",
+            str(bad_reserved_sig),
+            "--allowed-signers",
+            str(allowed_signers),
+            "--offline",
+        )
+        self.assertNotEqual(ver_reserved.returncode, 0)
+
+    def test_verify_offline_accepts_signature_created_by_stock_ssh_keygen_and_blocks_cross_org(self):
         key_path = self.root / "stock_ed25519"
+        evil_key = self.root / "evil_ed25519"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key_path)], check=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(evil_key)], check=True)
         pub_parts = key_path.with_name(key_path.name + ".pub").read_text(encoding="utf-8").strip().split()
+        evil_parts = evil_key.with_name(evil_key.name + ".pub").read_text(encoding="utf-8").strip().split()
         allowed_signers = self.root / "stock_allowed_signers"
         allowed_signers.write_text(
-            f'acme/main namespaces="pirateface-v1" {pub_parts[0]} {pub_parts[1]}\n', encoding="utf-8"
+            f'acme namespaces="pirateface-v1" {pub_parts[0]} {pub_parts[1]}\n'
+            f'evilorg namespaces="pirateface-v1" {evil_parts[0]} {evil_parts[1]}\n',
+            encoding="utf-8",
         )
 
         payload = f"pirateface-provenance-v1\nrepo={REPO}\nrev={REV}\nbtmh={BTMH_V11}\n".encode()
@@ -381,6 +435,30 @@ class ProvenanceCliTests(unittest.TestCase):
             "--offline",
         )
         self.assertEqual(ver.returncode, 0, ver.stderr.decode("utf-8", "replace"))
+
+        # Multi-org allowed_signers must reject a signature from another org when --identity is omitted.
+        evil_signed = subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-f", str(evil_key), "-n", "pirateface-v1"],
+            input=payload,
+            capture_output=True,
+            check=True,
+        )
+        evil_sig = self.root / "evil.sig"
+        evil_sig.write_bytes(evil_signed.stdout)
+        cross_org = self._pf(
+            "verify",
+            REPO,
+            "--rev",
+            REV,
+            "--btmh",
+            BTMH_V11,
+            "--signature",
+            str(evil_sig),
+            "--allowed-signers",
+            str(allowed_signers),
+            "--offline",
+        )
+        self.assertNotEqual(cross_org.returncode, 0)
 
     def test_sign_from_local_torrent_enforces_v11_info_name(self):
         model_dir = self.root / "weights"
@@ -419,6 +497,12 @@ class ProvenanceCliTests(unittest.TestCase):
         refused = self._pf("sign", REPO, "--rev", REV, "--torrent", str(v10_path), "--key", str(key_path))
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("v1.1", refused.stderr.decode("utf-8", "replace"))
+
+        # Mutable refs (e.g. main) and short SHAs must be rejected (never bypass v1.1 check).
+        for bad_rev in ("main", REV[:12]):
+            bad = self._pf("sign", REPO, "--rev", bad_rev, "--torrent", str(v10_path), "--key", str(key_path))
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("40-character hex", bad.stderr.decode("utf-8", "replace"))
 
     def test_sign_resolves_v11_btmh_over_v10_active_swarm_and_publishes(self):
         key_path = self.root / "api_sign_ed25519"
@@ -492,7 +576,9 @@ class ProvenanceCliTests(unittest.TestCase):
     def test_verify_online_anchor_unanchored_revoked_and_mismatch_semantics(self):
         key_a = self.root / "key_a_ed25519"
         key_b = self.root / "key_b_ed25519"
-        self.assertEqual(self._pf("keygen", "--org", "acme", "--out", str(key_a), "--offline").returncode, 0)
+        kg_a = self._pf("keygen", "--org", "acme", "--out", str(key_a), "--offline")
+        self.assertEqual(kg_a.returncode, 0)
+        fp_a = _extract_field(kg_a.stdout.decode("utf-8"), "fingerprint")
         self.assertEqual(self._pf("keygen", "--org", "other", "--out", str(key_b), "--offline").returncode, 0)
 
         pub_a = key_a.with_name(key_a.name + ".pub").read_text(encoding="utf-8").strip()
@@ -520,22 +606,23 @@ class ProvenanceCliTests(unittest.TestCase):
                 if state["sig_get_status"] != 200:
                     return state["sig_get_status"], {"error": "method not allowed"}
                 return 200, {"signatures": state["signatures"]}
-            if req["method"] == "GET" and req["path"] == "/api/signing-keys":
-                return 405, {"error": "method not allowed"}
             return 404, {"error": "not found"}
 
         with _LocalApiServer(handle) as srv:
-            # 1. Verified via GET /api/signatures?btmh=... (with key_status='verified' & dns alias) -> exit 0.
+            # 1. Exact backend SignatureWire shape (public_key, anchor_proof, signing_key_id, fingerprint) -> exit 0.
             state["sig_get_status"] = 200
             state["signatures"] = [
                 {
-                    "key_id": "SHA256:test",
+                    "signing_key_id": "sk-1",
+                    "fingerprint": fp_a,
                     "org_namespace": "acme",
-                    "pubkey": pub_a,
+                    "domain": "acme.ai",
+                    "public_key": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": None,
                     "key_status": "verified",
-                    "anchor": {"type": "dns", "domain": "acme.ai"},
+                    "anchor_type": "web",
+                    "anchor_proof": "https://acme.ai/security",
                     "btmh": BTMH_V11,
                     "sshsig": sig_a,
                 }
@@ -545,52 +632,75 @@ class ProvenanceCliTests(unittest.TestCase):
             sig_data = json.loads(verified_sig.stdout.decode("utf-8"))
             self.assertTrue(sig_data["verified"])
             self.assertEqual(sig_data["status"], "anchored")
-            self.assertEqual(sig_data["signatures"][0]["anchor_type"], "dns_txt")
-            self.assertEqual(sig_data["signatures"][0]["anchor_ref"], "acme.ai")
+            self.assertEqual(sig_data["signatures"][0]["key_id"], "sk-1")
+            self.assertEqual(sig_data["signatures"][0]["anchor_type"], "web")
+            self.assertEqual(sig_data["signatures"][0]["anchor_ref"], "https://acme.ai/security")
             get_sig_reqs = [r for r in srv.requests if r["method"] == "GET" and r["path"] == "/api/signatures"]
             self.assertEqual(get_sig_reqs[-1]["query"].get("btmh"), [BTMH_V11])
 
-            # 1a. Verified via /api/torrents camelCase summary row (no pubkey/sshsig/status) when GET /api/signatures is 405.
+            # 1a. Online verify with local --signature resolves verified key via GET /api/signatures (not /api/signing-keys).
+            local_verified = self._pf(
+                "verify",
+                REPO,
+                "--rev",
+                REV,
+                "--btmh",
+                BTMH_V11,
+                "--signature",
+                str(sig_a_path),
+                "--json",
+                api_url=srv.url,
+            )
+            self.assertEqual(local_verified.returncode, 0, local_verified.stderr.decode("utf-8", "replace"))
+            self.assertTrue(json.loads(local_verified.stdout.decode("utf-8"))["verified"])
+            self.assertFalse(any(r["path"] == "/api/signing-keys" for r in srv.requests))
+
+            # 1b. Summary-only /api/torrents fallback (405 on GET /api/signatures) MUST fail closed (unverifiable_summary).
             state["sig_get_status"] = 405
             state["torrents_signatures"] = [
                 {
                     "signingKeyId": "key-42",
                     "orgNamespace": "acme",
                     "domain": "acme.ai",
-                    "fingerprint": "SHA256:testfp",
+                    "fingerprint": fp_a,
                     "anchorType": "web",
                     "anchorProof": "https://acme.ai/security",
                     "btmh": BTMH_V11,
                     "signedAt": "2026-12-16T00:00:00Z",
                 }
             ]
-            anchored = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
-            self.assertEqual(anchored.returncode, 0, anchored.stderr.decode("utf-8", "replace"))
-            data = json.loads(anchored.stdout.decode("utf-8"))
-            self.assertTrue(data["verified"])
-            self.assertEqual(data["status"], "server_verified")
-            self.assertIsNone(data["signatures"][0]["signature_valid"])
-            self.assertEqual(data["signatures"][0]["anchor_status"], "anchored")
-            self.assertEqual(data["signatures"][0]["anchor_type"], "web")
-            self.assertEqual(data["signatures"][0]["anchor_ref"], "https://acme.ai/security")
-            self.assertEqual(data["signatures"][0]["fingerprint"], "SHA256:testfp")
+            summary_json = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
+            self.assertNotEqual(summary_json.returncode, 0)
+            s_data = json.loads(summary_json.stdout.decode("utf-8"))
+            self.assertFalse(s_data["verified"])
+            self.assertEqual(s_data["status"], "unverifiable_summary")
+            self.assertIsNone(s_data["signatures"][0]["signature_valid"])
 
-            # 1b. Missing GET /api/signing-keys (405) with local --signature flags UNANCHORED gracefully.
-            local_sig_online = self._pf(
+            summary_text = self._pf("verify", REPO, "--rev", REV, api_url=srv.url)
+            self.assertNotEqual(summary_text.returncode, 0)
+            self.assertIn("UNVERIFIED (server summary only", summary_text.stdout.decode("utf-8"))
+
+            # 1c. 200 {"signatures": []} on GET /api/signatures MUST NOT fall back to /api/torrents.
+            state["sig_get_status"] = 200
+            state["signatures"] = []
+            empty_200 = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
+            self.assertNotEqual(empty_200.returncode, 0)
+            self.assertEqual(json.loads(empty_200.stdout.decode("utf-8"))["status"], "unsigned")
+            state["torrents_signatures"] = []
+
+            # 1d. Local --signature with no matching server key reports UNANCHORED (exit 1).
+            local_unanchored = self._pf(
                 "verify", REPO, "--rev", REV, "--btmh", BTMH_V11, "--signature", str(sig_a_path), api_url=srv.url
             )
-            self.assertNotEqual(local_sig_online.returncode, 0)
-            self.assertIn("UNANCHORED", local_sig_online.stdout.decode("utf-8"))
-
-            state["sig_get_status"] = 200
-            state["torrents_signatures"] = []
+            self.assertNotEqual(local_unanchored.returncode, 0)
+            self.assertIn("UNANCHORED", local_unanchored.stdout.decode("utf-8"))
 
             # 2. Unanchored (key_status='unanchored') -> clearly flagged, never reported as anchored (exit 1).
             state["signatures"] = [
                 {
-                    "key_id": "SHA256:unanchored",
+                    "signing_key_id": "sk-unanchored",
                     "org_namespace": "acme",
-                    "pubkey": pub_a,
+                    "public_key": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": None,
                     "key_status": "unanchored",
@@ -615,13 +725,14 @@ class ProvenanceCliTests(unittest.TestCase):
             # 3. Revoked key (key_status='revoked' + revoked_at) -> fails and reports revocation timestamp.
             state["signatures"] = [
                 {
-                    "key_id": "SHA256:revoked",
+                    "signing_key_id": "sk-revoked",
                     "org_namespace": "acme",
-                    "pubkey": pub_a,
+                    "public_key": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": "2026-12-16T01:00:00Z",
                     "key_status": "revoked",
-                    "anchor": {"type": "dns_txt", "domain": "acme.ai"},
+                    "anchor_type": "dns_txt",
+                    "anchor_proof": "acme.ai",
                     "btmh": BTMH_V11,
                     "sshsig": sig_a,
                 }
@@ -636,11 +747,12 @@ class ProvenanceCliTests(unittest.TestCase):
             # 4. Org mismatch -> verified key for another org must not verify acme/Model-7B.
             state["signatures"] = [
                 {
-                    "key_id": "SHA256:other",
+                    "signing_key_id": "sk-other",
                     "org_namespace": "other",
-                    "pubkey": pub_a,
+                    "public_key": pub_a,
                     "key_status": "verified",
-                    "anchor": {"type": "x", "url": "https://x.com/other/status/1"},
+                    "anchor_type": "x",
+                    "anchor_proof": "https://x.com/other/status/1",
                     "btmh": BTMH_V11,
                     "sshsig": sig_a,
                 }
@@ -649,12 +761,12 @@ class ProvenanceCliTests(unittest.TestCase):
             self.assertNotEqual(mismatch.returncode, 0)
             self.assertEqual(json.loads(mismatch.stdout.decode("utf-8"))["status"], "org_mismatch")
 
-            # 5. API key substitution (record claims pub_b while SSHSIG was made by key_a) -> rejected.
+            # 5. API key substitution (record claims public_key=pub_b while sshsig was made by key_a) -> rejected.
             state["signatures"] = [
                 {
-                    "key_id": "SHA256:spoofed",
+                    "signing_key_id": "sk-spoofed",
                     "org_namespace": "acme",
-                    "pubkey": pub_b,
+                    "public_key": pub_b,
                     "key_status": "verified",
                     "btmh": BTMH_V11,
                     "sshsig": sig_a,
@@ -663,6 +775,74 @@ class ProvenanceCliTests(unittest.TestCase):
             spoofed = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
             self.assertNotEqual(spoofed.returncode, 0)
             self.assertEqual(json.loads(spoofed.stdout.decode("utf-8"))["status"], "key_mismatch")
+
+            # 5b. Missing public_key on GET /api/signatures row must fail closed (never self-verify).
+            state["signatures"] = [
+                {
+                    "signing_key_id": "sk-nopub",
+                    "fingerprint": fp_a,
+                    "org_namespace": "acme",
+                    "key_status": "verified",
+                    "btmh": BTMH_V11,
+                    "sshsig": sig_a,
+                }
+            ]
+            missing_pub = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
+            self.assertNotEqual(missing_pub.returncode, 0)
+            self.assertEqual(json.loads(missing_pub.stdout.decode("utf-8"))["status"], "invalid")
+
+            # 5c. Fingerprint mismatch, missing org_namespace, malformed btmh, and unparseable valid_from all fail closed.
+            for label, row in [
+                (
+                    "fp_mismatch",
+                    {
+                        "signing_key_id": "sk-fp",
+                        "fingerprint": "SHA256:wrong",
+                        "org_namespace": "acme",
+                        "public_key": pub_a,
+                        "key_status": "verified",
+                        "btmh": BTMH_V11,
+                        "sshsig": sig_a,
+                    },
+                ),
+                (
+                    "missing_org",
+                    {
+                        "signing_key_id": "sk-noorg",
+                        "public_key": pub_a,
+                        "key_status": "verified",
+                        "btmh": BTMH_V11,
+                        "sshsig": sig_a,
+                    },
+                ),
+                (
+                    "bad_btmh",
+                    {
+                        "signing_key_id": "sk-badbtmh",
+                        "org_namespace": "acme",
+                        "public_key": pub_a,
+                        "key_status": "verified",
+                        "btmh": "not-a-hex-btmh",
+                        "sshsig": sig_a,
+                    },
+                ),
+                (
+                    "bad_valid_from",
+                    {
+                        "signing_key_id": "sk-badts",
+                        "org_namespace": "acme",
+                        "public_key": pub_a,
+                        "valid_from": "not-a-timestamp",
+                        "key_status": "verified",
+                        "btmh": BTMH_V11,
+                        "sshsig": sig_a,
+                    },
+                ),
+            ]:
+                state["signatures"] = [row]
+                res = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
+                self.assertNotEqual(res.returncode, 0, f"{label} unexpectedly passed")
+                self.assertFalse(json.loads(res.stdout.decode("utf-8"))["verified"], label)
 
             # 6. Strict --offline refuses missing local inputs and makes zero HTTP calls.
             before = len(srv.requests)

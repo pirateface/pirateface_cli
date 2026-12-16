@@ -122,10 +122,20 @@ def read_public_key_arg(value: str) -> str:
     return canonical
 
 
+def _validate_signer_token(value: str, label: str) -> str:
+    if not value or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F or ch == '"' for ch in value):
+        raise ValueError(
+            f"invalid {label} {value!r}: must not be empty or contain whitespace, control characters, or quotes"
+        )
+    return value
+
+
 def format_allowed_signers(key_id: str, public_key: str, namespace: str = NAMESPACE) -> str:
     """Format a single OpenSSH allowed_signers line bound to the pirateface-v1 namespace."""
+    principal = _validate_signer_token(key_id, "principal")
+    clean_ns = _validate_signer_token(namespace, "namespace")
     canonical, _ = parse_public_key(public_key)
-    return f'{key_id} namespaces="{namespace}" {canonical}'
+    return f'{principal} namespaces="{clean_ns}" {canonical}'
 
 
 def parse_sshsig(armored: str) -> ParsedSignature:
@@ -147,7 +157,9 @@ def parse_sshsig(armored: str) -> ParsedSignature:
     pubkey_blob, offset = _read_ssh_string(raw, offset)
     _validate_ed25519_blob(pubkey_blob)
     ns_bytes, offset = _read_ssh_string(raw, offset)
-    _reserved, offset = _read_ssh_string(raw, offset)
+    reserved, offset = _read_ssh_string(raw, offset)
+    if reserved:
+        raise ValueError("SSHSIG reserved field must be empty")
     hash_alg_bytes, offset = _read_ssh_string(raw, offset)
     _sig_blob, offset = _read_ssh_string(raw, offset)
     if offset != len(raw):

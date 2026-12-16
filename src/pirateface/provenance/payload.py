@@ -11,7 +11,6 @@ NAMESPACE = "pirateface-v1"
 PAYLOAD_HEADER = "pirateface-provenance-v1"
 
 _ORG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
-_REV_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _BTMH_HEX_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 
@@ -32,13 +31,13 @@ def normalize_repo(repo: str) -> str:
 
 
 def normalize_rev(rev: str) -> str:
-    """Validate a single-line revision identifier; lowercase 40-char hex commit SHAs."""
+    """Validate an immutable 40-character hex Git commit SHA and normalize to lowercase."""
     value = (rev or "").strip()
-    if not _REV_RE.fullmatch(value):
-        raise ValueError(f"invalid revision {rev!r}: must be a single non-empty token without whitespace")
-    if COMMIT_ANY.fullmatch(value):
-        return value.lower()
-    return value
+    if not COMMIT_ANY.fullmatch(value):
+        raise ValueError(
+            f"invalid revision {rev!r}: must be a 40-character hex commit SHA (mutable refs are not allowed)"
+        )
+    return value.lower()
 
 
 def normalize_btmh(btmh: str) -> str:
@@ -103,8 +102,10 @@ def btmh_from_torrent_bytes(data: bytes, *, repo: str | None = None, rev: str | 
         raise ValueError("torrent has no v2 btmh (v1-only torrents cannot be signed)")
     if repo is not None and rev is not None:
         want = expected_v11_name(repo, rev)
+        if not want:
+            raise ValueError(f"cannot verify Packing Standard v1.1 info.name for non-40-hex revision {rev!r}")
         actual = ti.name()
-        if want and actual != want:
+        if actual != want:
             raise ValueError(
                 f"torrent info.name is {actual!r}, expected Packing Standard v1.1 name {want!r} "
                 "(only v1.1 btmh may be signed)"

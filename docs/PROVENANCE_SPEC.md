@@ -22,18 +22,18 @@ The signed message MUST be UTF-8 encoded, use LF (`0x0A`) line endings, have no 
 
 ```text
 pirateface-provenance-v1
-repo: <org>/<repo>
-rev: <revision>
-btmh: <v1.1_btmh>
+repo=<org>/<repo>
+rev=<revision>
+btmh=<v1.1_btmh>
 ```
 
 Byte-for-byte grammar:
 
 ```text
 "pirateface-provenance-v1\n"
-"repo: " <org> "/" <repo> "\n"
-"rev: " <revision> "\n"
-"btmh: " <v1.1_btmh> "\n"
+"repo=" <org> "/" <repo> "\n"
+"rev=" <revision> "\n"
+"btmh=" <v1.1_btmh> "\n"
 ```
 
 ### Field rules
@@ -77,17 +77,17 @@ An organization can hold multiple revocable signing keys over time (for key rota
 | `key_id` | string | Unique principal identifier for the key (used as `-I <key_id>` in `allowed_signers`). |
 | `org_namespace` | string | Organization namespace claimed by the key (e.g. `acme`). |
 | `domain` | string (optional) | Organization domain used for DNS TXT anchoring (e.g. `acme.ai`). |
-| `public_key` | string | OpenSSH Ed25519 public key (`ssh-ed25519 <base64>`). |
+| `public_key` / `pubkey` | string | OpenSSH Ed25519 public key (`ssh-ed25519 <base64>`). |
 | `valid_from` | ISO-8601 UTC | Timestamp from which the key is valid. |
 | `revoked_at` | ISO-8601 UTC or null | Timestamp when the key was revoked, or `null` if active. |
-| `anchor_status` | enum | One of `unanchored`, `anchored`, or `revoked`. |
+| `status` / `anchor_status` | enum | One of `unanchored`, `verified` (anchored), or `revoked`. |
 | `anchor_type` | string or null | External anchor kind (`x` or `dns_txt`), or `null` if unanchored. |
 | `anchor_ref` | string or null | Public reference to the external anchor (X post URL or `_pirateface.<domain>`). |
 
 ### Lifecycle and trust semantics
 
-1. **Staged (`unanchored`):** Running `pf keygen` generates an Ed25519 keypair locally and attempts a silent registration that stages the public key as `unanchored`. Because anyone can register an unanchored key for any organization name, verifiers MUST flag `unanchored` keys explicitly as `unanchored` and MUST NEVER report them as anchored or verified organization identity.
-2. **Anchored (`anchored`):** A key becomes `anchored` once bound by at least one external anchor:
+1. **Staged (`unanchored`):** Submitting a signature for an unknown public key via `POST /api/signatures` (or explicitly staging via `POST /api/signing-keys` / `pf keygen`) records the key with `status='unanchored'`. Because anyone can register an unanchored key for any organization name, `/api/torrents` does NOT expose signatures from `unanchored` keys, and verifiers MUST flag `unanchored` keys explicitly as unanchored/unverified and MUST NEVER report them as anchored or verified organization identity.
+2. **Anchored (`verified`):** A key moves to `status='verified'` once bound by at least one external anchor:
    - **X (Twitter) post (primary default):** A public post from the organization's official X account stating the organization namespace, `key_id`, and OpenSSH SHA-256 fingerprint:
      ```text
      Pirate Face signing key for <org>: <key_id> SHA256:<fingerprint>
@@ -98,6 +98,24 @@ An organization can hold multiple revocable signing keys over time (for key rota
      ```
 3. **Revoked (`revoked`):** When `revoked_at` is set, the key is revoked. Online verifiers MUST reject signatures made by revoked keys and display the revocation timestamp.
 
+### HTTP submission contract
+
+Silent key staging and signature submission use `POST /api/signatures`:
+
+```json
+{
+  "repo": "<org>/<repo>",
+  "rev": "<revision>",
+  "btmh": "<64-hex-v1.1-btmh>",
+  "sshsig": "<full ASCII-armored -----BEGIN SSH SIGNATURE----- block>",
+  "pubkey": "ssh-ed25519 <base64>",
+  "org_namespace": "<org>",
+  "domain": "<optional domain>"
+}
+```
+
+Unknown `pubkey` values are staged with `status='unanchored'`. Optional explicit key registration and anchor submission use `POST /api/signing-keys`. Public `/api/torrents` responses expose only signatures from `status='verified'` keys.
+
 ### Online verification rules
 
 When verifying online, a verifier MUST check all of the following before reporting a release as verified:
@@ -105,9 +123,9 @@ When verifying online, a verifier MUST check all of the following before reporti
 1. The SSHSIG parses cleanly as `ssh-ed25519` in namespace `pirateface-v1`.
 2. The public key embedded in the SSHSIG matches the key record returned for `key_id`.
 3. `ssh-keygen -Y verify` succeeds over the exact canonical payload bytes for `<org>/<repo>`, `<revision>`, and `<v1.1_btmh>`.
-4. If the key record carries `org_namespace`, it matches `<org>` from `repo: <org>/<repo>` (case-insensitive).
+4. If the key record carries `org_namespace`, it matches `<org>` from `repo=<org>/<repo>` (case-insensitive).
 5. `revoked_at` is null (not revoked) and `valid_from` is not in the future.
-6. `anchor_status` is `anchored`. If the signature is cryptographically valid but `anchor_status` is `unanchored`, the verifier MUST flag it as `unanchored` and MUST NOT report it as anchored.
+6. Key status is `verified` (anchored). If the signature is cryptographically valid but the key status is `unanchored`, the verifier MUST flag it explicitly as unanchored/unverified and MUST NOT report it as anchored.
 
 ## 4. Offline Verification with Stock OpenSSH
 
@@ -132,7 +150,7 @@ acme/pfk-a1b2c3d4e5f6 namespaces="pirateface-v1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE
 Write the canonical payload (LF endings, single trailing newline) to `payload.txt`:
 
 ```sh
-printf 'pirateface-provenance-v1\nrepo: %s\nrev: %s\nbtmh: %s\n' \
+printf 'pirateface-provenance-v1\nrepo=%s\nrev=%s\nbtmh=%s\n' \
   'unsloth/Qwen4-35B-A3B-GGUF' \
   '3ef64303abd0e81681d257437fc35d1ab0d49519' \
   'd0ec013e7d72f63c5e181f81e1d0defffdb2a0343fb1d72621c678af412d0815' \

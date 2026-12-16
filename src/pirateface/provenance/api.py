@@ -138,7 +138,7 @@ def _normalize_anchor_status(raw_status: str | None, revoked_at: str | None) -> 
 
 
 def _parse_signature_row(row: dict) -> RemoteSignature | None:
-    sig = _as_str(_first(row, "signature", "sshsig", "signature_armored", "signatureArmored"))
+    sig = _as_str(_first(row, "sshsig", "signature", "signature_armored", "signatureArmored"))
     if not sig:
         return None
     key_obj = row.get("key") if isinstance(row.get("key"), dict) else {}
@@ -159,8 +159,8 @@ def _parse_signature_row(row: dict) -> RemoteSignature | None:
         org_namespace=_as_str(_first(row, "org_namespace", "orgNamespace", "org"))
         or _as_str(_first(key_obj, "org_namespace", "orgNamespace", "org")),
         domain=_as_str(_first(row, "domain")) or _as_str(_first(key_obj, "domain")),
-        public_key=_as_str(_first(row, "public_key", "publicKey"))
-        or _as_str(_first(key_obj, "public_key", "publicKey")),
+        public_key=_as_str(_first(row, "pubkey", "public_key", "publicKey"))
+        or _as_str(_first(key_obj, "pubkey", "public_key", "publicKey")),
         valid_from=_as_str(_first(row, "valid_from", "validFrom"))
         or _as_str(_first(key_obj, "valid_from", "validFrom")),
         revoked_at=revoked_at,
@@ -179,6 +179,7 @@ def register_key(
     key_id: str,
     fingerprint: str,
     org_namespace: str | None = None,
+    domain: str | None = None,
 ) -> KeyRegistration:
     """Best-effort silent registration of a newly generated key, staged as unanchored.
 
@@ -186,10 +187,11 @@ def register_key(
     """
     body = {
         "key_id": key_id,
-        "public_key": public_key,
+        "pubkey": public_key,
         "fingerprint": fingerprint,
         "status": "unanchored",
         **({"org_namespace": org_namespace} if org_namespace else {}),
+        **({"domain": domain} if domain else {}),
     }
     try:
         status, resp = _request_json(
@@ -301,16 +303,18 @@ def publish_signature(
     btmh: str,
     signature: str,
     public_key: str,
-    fingerprint: str,
+    org_namespace: str,
+    domain: str | None = None,
 ) -> PublishResult:
-    """POST a detached SSHSIG to the provenance API."""
+    """POST a detached SSHSIG to POST /api/signatures (stages unknown pubkeys as unanchored)."""
     payload = {
         "repo": repo,
         "rev": rev,
         "btmh": btmh,
-        "signature": signature,
-        "public_key": public_key,
-        "fingerprint": fingerprint,
+        "sshsig": signature,
+        "pubkey": public_key,
+        "org_namespace": org_namespace,
+        **({"domain": domain} if domain else {}),
     }
     try:
         status, resp = _request_json(SIGNATURES_ENDPOINT, method="POST", payload=payload, with_auth=True)
@@ -329,15 +333,20 @@ def _extract_rows(body: object) -> list[dict]:
         rows = _first(body, "signatures", "items", "results")
         if isinstance(rows, list):
             return [item for item in rows if isinstance(item, dict)]
-        if _first(body, "signature", "sshsig", "signature_armored", "signatureArmored"):
+        if _first(body, "sshsig", "signature", "signature_armored", "signatureArmored"):
             return [body]
     return []
 
 
 def fetch_signatures(repo: str, rev: str, *, btmh: str | None = None) -> list[RemoteSignature]:
-    """Fetch signatures and key anchor/revocation state for repo@rev from the API."""
+    """Fetch signatures and key anchor/revocation state for repo@rev from the API.
+
+    Tries GET /api/signatures first, then falls back cleanly to GET /api/torrents if the
+    standalone read endpoint is absent (404/405) or empty.
+    """
     params = {"repo": repo, "rev": rev, **({"btmh": btmh} if btmh else {})}
     query = urllib.parse.urlencode(params)
+    status = 404
     try:
         status, body = _request_json(f"{SIGNATURES_ENDPOINT}?{query}", with_auth=True)
     except Exception as e:
@@ -351,12 +360,12 @@ def fetch_signatures(repo: str, rev: str, *, btmh: str | None = None) -> list[Re
         err = _as_str(body.get("error")) if isinstance(body, dict) else None
         raise RuntimeError(f"provenance API error (HTTP {status}: {err or 'request refused'})")
 
-    # Fallback: check /api/torrents exposure if /api/signatures returned 404 or empty.
+    # Fallback: check /api/torrents exposure (only exposes signatures from status='verified' keys).
     t_query = urllib.parse.urlencode({"repo": repo, "revision": rev})
     try:
         t_status, t_body = _request_json(f"{TORRENTS_ENDPOINT}?{t_query}", with_auth=True)
     except Exception as e:
-        if status == 404:
+        if status in (404, 405):
             return []
         raise RuntimeError(f"could not reach {api_base()} ({e})") from e
     if 200 <= t_status < 300 and isinstance(t_body, dict):
@@ -368,7 +377,10 @@ def fetch_signatures(repo: str, rev: str, *, btmh: str | None = None) -> list[Re
 
 
 def fetch_key_status(*, fingerprint: str, public_key: str, org_namespace: str | None = None) -> RemoteSignature | None:
-    """Look up anchor/revocation metadata for a local signature's key via the API."""
+    """Look up anchor/revocation metadata for a local signature's key via the API.
+
+    Returns None gracefully if the online read endpoint is absent (404/405) or the key is unknown.
+    """
     params = {
         "fingerprint": fingerprint,
         **({"org": org_namespace} if org_namespace else {}),
@@ -378,7 +390,7 @@ def fetch_key_status(*, fingerprint: str, public_key: str, org_namespace: str | 
         status, body = _request_json(f"{KEYS_ENDPOINT}?{query}", with_auth=True)
     except Exception as e:
         raise RuntimeError(f"could not reach {api_base()} ({e})") from e
-    if status == 404:
+    if status in (404, 405):
         return None
     if status >= 400:
         err = _as_str(body.get("error")) if isinstance(body, dict) else None
@@ -392,7 +404,7 @@ def fetch_key_status(*, fingerprint: str, public_key: str, org_namespace: str | 
         else ([body] if isinstance(body, dict) else [])
     )
     for row in rows:
-        row_pub = _as_str(_first(row, "public_key", "publicKey"))
+        row_pub = _as_str(_first(row, "pubkey", "public_key", "publicKey"))
         row_fp = _as_str(_first(row, "fingerprint"))
         if row_pub and row_pub != public_key:
             continue

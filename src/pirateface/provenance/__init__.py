@@ -13,6 +13,7 @@ def register(subparsers):
         "allowed_signers line, and attempts silent registration staged as unanchored (never blocks offline).",
     )
     kg.add_argument("--org", help="organization namespace for this signing key (e.g. acme)")
+    kg.add_argument("--domain", help="optional organization domain for DNS TXT anchoring (e.g. acme.ai)")
     kg.add_argument("--out", metavar="PATH", help="private key output path (default: config dir keys/)")
     kg.add_argument("--force", action="store_true", help="overwrite an existing keypair at the target path")
     kg.add_argument("--offline", action="store_true", help="skip silent registration with Pirate Face")
@@ -33,6 +34,7 @@ def register(subparsers):
     sg.add_argument(
         "--out", metavar="FILE", help="write detached SSHSIG armor to FILE (canonical payload goes to stdout)"
     )
+    sg.add_argument("--domain", help="optional organization domain sent when publishing a signature")
     sg.add_argument("--publish", action="store_true", help="also upload the detached signature to Pirate Face")
 
     vr = subparsers.add_parser(

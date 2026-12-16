@@ -59,6 +59,7 @@ def run_keygen(args) -> int:
             key_id=kp.key_id,
             fingerprint=kp.fingerprint,
             org_namespace=org,
+            domain=args.domain,
         )
         if reg.registered:
             if reg.key_id and reg.key_id != key_id:
@@ -119,7 +120,8 @@ def run_sign(args) -> int:
             btmh=btmh,
             signature=signature,
             public_key=parsed.public_key,
-            fingerprint=parsed.fingerprint,
+            org_namespace=org,
+            domain=args.domain,
         )
         if not pub.published:
             print(f"error: failed to publish signature ({pub.detail})", file=sys.stderr)
@@ -309,7 +311,7 @@ def _evaluate_remote(
         "anchor_type": record.anchor_type,
         "anchor_ref": record.anchor_ref,
         "revoked_at": None,
-        "detail": "signature is cryptographically valid, but key is UNANCHORED (no X post or DNS TXT anchor)",
+        "detail": "signature is cryptographically valid, but key is unanchored (unverified; no X post or DNS TXT anchor)",
     }
 
 
@@ -447,10 +449,11 @@ def run_verify(args) -> int:
         else:
             ui.aligned(
                 [
-                    ("result", "UNSIGNED (no provenance signatures found)"),
+                    ("result", "UNSIGNED (no verified online provenance signatures found)"),
                     ("repo", repo),
                     ("rev", rev),
                     ("btmh", btmh),
+                    ("hint", "for offline verification pass --offline --signature <file> --allowed-signers <file>"),
                 ]
             )
         return 1
@@ -487,7 +490,7 @@ def run_verify(args) -> int:
     else:
         labels = {
             "anchored": f"VERIFIED (anchored: {primary['detail']})",
-            "unanchored": "UNANCHORED (signature cryptographically valid, but key is NOT anchored)",
+            "unanchored": "UNANCHORED (unverified key; signature cryptographically valid, key is NOT anchored)",
             "revoked": f"REVOKED ({primary['detail']})",
         }
         result_line = labels.get(overall_status, f"INVALID ({primary['detail']})")

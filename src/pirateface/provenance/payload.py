@@ -71,7 +71,7 @@ def canonical_payload(repo: str, rev: str, btmh: str) -> bytes:
     clean_repo = normalize_repo(repo)
     clean_rev = normalize_rev(rev)
     clean_btmh = normalize_btmh(btmh)
-    text = f"{PAYLOAD_HEADER}\nrepo: {clean_repo}\nrev: {clean_rev}\nbtmh: {clean_btmh}\n"
+    text = f"{PAYLOAD_HEADER}\nrepo={clean_repo}\nrev={clean_rev}\nbtmh={clean_btmh}\n"
     return text.encode("utf-8")
 
 

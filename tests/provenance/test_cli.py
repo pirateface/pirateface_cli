@@ -186,7 +186,7 @@ class ProvenanceCliTests(unittest.TestCase):
             self.assertEqual(len(srv.requests), 1)
             self.assertEqual(srv.requests[0]["body"]["org_namespace"], "acme")
             self.assertEqual(srv.requests[0]["body"]["status"], "unanchored")
-            self.assertTrue(srv.requests[0]["body"]["public_key"].startswith("ssh-ed25519 "))
+            self.assertTrue(srv.requests[0]["body"]["pubkey"].startswith("ssh-ed25519 "))
 
     def test_sign_and_verify_offline_interop_with_stock_ssh_keygen(self):
         key_path = self.root / "lab_ed25519"
@@ -212,7 +212,7 @@ class ProvenanceCliTests(unittest.TestCase):
             str(sig_path),
         )
         self.assertEqual(signed.returncode, 0, signed.stderr.decode("utf-8", "replace"))
-        expected_payload = f"pirateface-provenance-v1\nrepo: {REPO}\nrev: {REV}\nbtmh: {BTMH_V11}\n".encode()
+        expected_payload = f"pirateface-provenance-v1\nrepo={REPO}\nrev={REV}\nbtmh={BTMH_V11}\n".encode()
         self.assertEqual(signed.stdout.replace(b"\r\n", b"\n"), expected_payload)
         self.assertTrue(sig_path.read_text(encoding="utf-8").startswith("-----BEGIN SSH SIGNATURE-----"))
 
@@ -355,7 +355,7 @@ class ProvenanceCliTests(unittest.TestCase):
             f'acme/main namespaces="pirateface-v1" {pub_parts[0]} {pub_parts[1]}\n', encoding="utf-8"
         )
 
-        payload = f"pirateface-provenance-v1\nrepo: {REPO}\nrev: {REV}\nbtmh: {BTMH_V11}\n".encode()
+        payload = f"pirateface-provenance-v1\nrepo={REPO}\nrev={REV}\nbtmh={BTMH_V11}\n".encode()
         signed = subprocess.run(
             ["ssh-keygen", "-Y", "sign", "-f", str(key_path), "-n", "pirateface-v1"],
             input=payload,
@@ -411,7 +411,7 @@ class ProvenanceCliTests(unittest.TestCase):
             "sign", REPO, "--rev", REV, "--torrent", str(v11_path), "--key", str(key_path), "--out", str(sig_path)
         )
         self.assertEqual(ok.returncode, 0, ok.stderr.decode("utf-8", "replace"))
-        self.assertIn(f"btmh: {v11_btmh}\n", ok.stdout.decode("utf-8").replace("\r\n", "\n"))
+        self.assertIn(f"btmh={v11_btmh}\n", ok.stdout.decode("utf-8").replace("\r\n", "\n"))
 
         # v1.0 torrent must be refused.
         refused = self._pf("sign", REPO, "--rev", REV, "--torrent", str(v10_path), "--key", str(key_path))
@@ -446,16 +446,23 @@ class ProvenanceCliTests(unittest.TestCase):
                 str(key_path),
                 "--out",
                 str(sig_path),
+                "--domain",
+                "acme.ai",
                 "--publish",
                 api_url=srv.url,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
-            self.assertIn(f"btmh: {BTMH_V11}\n", proc.stdout.decode("utf-8").replace("\r\n", "\n"))
+            self.assertIn(f"btmh={BTMH_V11}\n", proc.stdout.decode("utf-8").replace("\r\n", "\n"))
             post_reqs = [r for r in srv.requests if r["method"] == "POST" and r["path"] == "/api/signatures"]
             self.assertEqual(len(post_reqs), 1)
-            self.assertEqual(post_reqs[0]["body"]["btmh"], BTMH_V11)
-            self.assertEqual(post_reqs[0]["body"]["repo"], REPO)
-            self.assertEqual(post_reqs[0]["body"]["rev"], REV)
+            body = post_reqs[0]["body"]
+            self.assertEqual(body["repo"], REPO)
+            self.assertEqual(body["rev"], REV)
+            self.assertEqual(body["btmh"], BTMH_V11)
+            self.assertEqual(body["org_namespace"], "acme")
+            self.assertEqual(body["domain"], "acme.ai")
+            self.assertTrue(body["pubkey"].startswith("ssh-ed25519 "))
+            self.assertTrue(body["sshsig"].startswith("-----BEGIN SSH SIGNATURE-----"))
 
     def test_verify_online_anchor_unanchored_revoked_and_mismatch_semantics(self):
         key_a = self.root / "key_a_ed25519"
@@ -474,29 +481,39 @@ class ProvenanceCliTests(unittest.TestCase):
         )
         sig_a = sig_a_path.read_text(encoding="utf-8")
 
-        state: dict[str, list[dict]] = {"signatures": []}
+        state: dict[str, object] = {"signatures": [], "torrents_signatures": [], "sig_get_status": 200}
 
         def handle(req):
             if req["method"] == "GET" and req["path"] == "/api/torrents":
-                return 200, {"repoId": REPO, "revision": REV, "btmh_v11": BTMH_V11}
+                return 200, {
+                    "repoId": REPO,
+                    "revision": REV,
+                    "btmh_v11": BTMH_V11,
+                    "signatures": state["torrents_signatures"],
+                }
             if req["method"] == "GET" and req["path"] == "/api/signatures":
+                if state["sig_get_status"] != 200:
+                    return state["sig_get_status"], {"error": "method not allowed"}
                 return 200, {"signatures": state["signatures"]}
+            if req["method"] == "GET" and req["path"] == "/api/signing-keys":
+                return 405, {"error": "method not allowed"}
             return 404, {"error": "not found"}
 
         with _LocalApiServer(handle) as srv:
-            # 1. Anchored via X post -> verified (exit 0).
-            state["signatures"] = [
+            # 1. Verified via /api/torrents exposure when GET /api/signatures is absent (405) -> verified (exit 0).
+            state["sig_get_status"] = 405
+            state["torrents_signatures"] = [
                 {
                     "key_id": "acme/key-1",
                     "org_namespace": "acme",
-                    "public_key": pub_a,
+                    "pubkey": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": None,
-                    "anchor_status": "anchored",
+                    "status": "verified",
                     "anchor_type": "x",
                     "anchor_ref": "https://x.com/acme/status/1234567890",
                     "btmh": BTMH_V11,
-                    "signature": sig_a,
+                    "sshsig": sig_a,
                 }
             ]
             anchored = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
@@ -505,17 +522,27 @@ class ProvenanceCliTests(unittest.TestCase):
             self.assertTrue(data["verified"])
             self.assertEqual(data["status"], "anchored")
 
-            # 2. Unanchored -> clearly flagged as unanchored, never reported as anchored (exit 1).
+            # 1b. Missing GET /api/signing-keys (405) with local --signature flags UNANCHORED gracefully.
+            local_sig_online = self._pf(
+                "verify", REPO, "--rev", REV, "--btmh", BTMH_V11, "--signature", str(sig_a_path), api_url=srv.url
+            )
+            self.assertNotEqual(local_sig_online.returncode, 0)
+            self.assertIn("UNANCHORED", local_sig_online.stdout.decode("utf-8"))
+
+            state["sig_get_status"] = 200
+            state["torrents_signatures"] = []
+
+            # 2. Unanchored -> clearly flagged as unanchored/unverified, never reported as anchored (exit 1).
             state["signatures"] = [
                 {
                     "key_id": "acme/key-unanchored",
                     "org_namespace": "acme",
-                    "public_key": pub_a,
+                    "pubkey": pub_a,
                     "valid_from": "2026-01-01T00:00:00Z",
                     "revoked_at": None,
-                    "anchor_status": "unanchored",
+                    "status": "unanchored",
                     "btmh": BTMH_V11,
-                    "signature": sig_a,
+                    "sshsig": sig_a,
                 }
             ]
             unanchored_json = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)

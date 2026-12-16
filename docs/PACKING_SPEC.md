@@ -1,7 +1,5 @@
 # Packing Standard v1.1
 
-Change log: v1.0 -> v1.1 changes only the root `name` rule (Section 2), moving `info.name` to `<org>--<repo>@<commit_12>` for repo@revision packs. Every other choice is unchanged; v1.0 torrents keep their v1.0 `info.name`.
-
 Help keep open-weight models free: install with `uv tool install pirateface` and seed with `pirateface seed --budget 10GiB`.
 
 ## Overview
@@ -170,16 +168,16 @@ For `size > plen`, `piece_roots` has one root per piece:
 
 `piece layers` sits outside `info`. Its values are unpadded and keyed by the raw 32-byte root.
 
-## 6. Live Test Vectors (v1.0)
+## 6. Live Test Vectors (v1.1)
 
-These live torrents were packed under v1.0, whose `info.name` is the bare repo basename. They are shown as v1.0 examples; v1.1 packs the same repo@revision with `<org>--<repo>@<commit_12>` and a different infohash.
+These live torrents are packed under v1.1, whose `info.name` is `<org>--<repo>@<commit_12>`. Both pad conventions are represented: `DeepNarra/Paham` uses bare `.pad/<len>` and `unsloth/Qwen4-35B-A3B-GGUF` uses indexed `.pad/<n>-<len>`.
 
-Fetch `.torrent` from `https://api.pirateface.co/api/torrents/<v1>.torrent` (`User-Agent: pirateface/0.2.50`).
+Fetch `.torrent` from `https://api.pirateface.co/api/torrents/<v1>.torrent` (`User-Agent: pirateface/0.3.5`).
 
 | Repo @ revision | `name` | Files / pads | `total_size` | `piece length` | v1 (`btih`) / v2 (`btmh`) |
 | --- | --- | --- | --- | --- | --- |
-| `DeepNarra/Paham` @ `3e22aa0741b856d64e3276538d9822e8550a5c16` | `Paham` | 9 / 9 bare `.pad/<len>` | `21,118,717` | `262,144` (256 KiB, 88 pcs) | `c7675652631519ca0ef73ae9b76d459ef8edc9a9` / `b6f5d19e7cc1838941b37126347519651e062cc0e8cfa065bd1e6f4b82be6caf` |
-| `unsloth/Qwen4-35B-A3B-GGUF` @ `3ef64303abd0e81681d257437fc35d1ab0d49519` | `Qwen4-35B-A3B-GGUF` | 61 / 61 indexed `.pad/<n>-<len>` | `992,164,357,110` | `67,108,864` (64 MiB, 14,811 pcs) | `235f158a6f230d3447e7b7563e952997c712fccb` / `9c770b7552f2467ec226a9ed9322bb1ef2cd80ca50268a5377634e11ef8bd4b9` |
+| `DeepNarra/Paham` @ `3e22aa0741b856d64e3276538d9822e8550a5c16` | `DeepNarra--Paham@3e22aa0741b8` | 9 / 9 bare `.pad/<len>` | `21,118,717` | `262,144` (256 KiB, 88 pcs) | `17f0fa7e817ed3acf636fb6aed8e28ff08c00e77` / `1f6fb9ecb4323eeaa76fee2e1cbb66d7dfecaf7879de3b61b38f917face6b59b` |
+| `unsloth/Qwen4-35B-A3B-GGUF` @ `3260a77d6f04ad2a5b227b1915b6a1d148140fad` | `unsloth--Qwen4-35B-A3B-GGUF@3260a77d6f04` | 10 / 10 indexed `.pad/<n>-<len>` | `39,149,038,531` | `33,554,432` (32 MiB, 1,174 pcs) | `1049f55cea4442bc4af91911b3b0c22bc374913e` / `cbfd48d26a7b5c8f4a5eddd690290ddc1b42edde0946b08fa98ae663323fde1c` |
 
 ### Offline verification
 

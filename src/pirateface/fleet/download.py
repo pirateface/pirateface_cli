@@ -100,13 +100,13 @@ def fetch_model(model, files, fleet_dir, handles):
             raise FetchError(f"{model.repo_id}: no peer sent the file list in time")
 
         _wait_until(lambda: h.status().has_metadata, config.METADATA_TIMEOUT, _no_metadata, sleep=0.2)
-        try:
-            files_in(lt.bdecode(h.torrent_file().info_section()))  # the refusal every download path shares
-        except Unsafe as e:
-            _get_session().remove_torrent(h)
-            handles.pop(model.infohash, None)
-            raise FetchError(f"{model.repo_id}: {e}") from e
     ti = h.torrent_file()
+    try:
+        files_in(lt.bdecode(ti.info_section()))  # the refusal every download path shares
+    except Unsafe as e:
+        _get_session().remove_torrent(h)
+        handles.pop(model.infohash, None)
+        raise FetchError(f"{model.repo_id}: {e}") from e
     pairs = []
     for file in files:
         i = _file_index(ti, file.path)

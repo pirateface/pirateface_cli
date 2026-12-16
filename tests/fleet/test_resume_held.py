@@ -98,7 +98,9 @@ class ResumeHeldTests(unittest.TestCase):
         target = self.fleet / self.ih / "Name" / "x.bin"
         target.write_bytes(b"\xff" + self.payload[1:])
         self.resume(self.data)
-        self.checked()
+        h = self.checked()
+        i = _file_index(h.torrent_file(), "x.bin")
+        self.assertEqual(h.file_priority(i), 0)
         runner._demote_unverified(self.fleet, self.held, self.handles)
         self.assertTrue(self.held.entries[0].partial)
         self.assertEqual(self.held.held_roots(), [])

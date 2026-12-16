@@ -16,7 +16,6 @@ import libtorrent as lt
 
 from pirateface import config, ui
 from pirateface.client.files import Unsafe, _file_index, files_in
-from pirateface.client.torrent.helpers import _pieces_for
 from pirateface.client.torrent.session import _get_session
 from pirateface.fleet import apply, heartbeat, plan
 from pirateface.fleet.download import FetchError, _torrent_params, fetch_model
@@ -236,19 +235,6 @@ def _resume_held(fleet_dir, held, handles):
         h = _get_session().add_torrent(atp)
         handles[infohash] = h
         added += 1
-        if ti is None:
-            continue
-        indices = []
-        for entry in held.entries:
-            if entry.infohash == infohash and not entry.partial and on_disk(fleet_dir, entry):
-                i = _file_index(ti, entry.path)
-                if i is not None:
-                    indices.append(i)
-        wanted = [0] * ti.num_files()
-        for i in indices:
-            wanted[i] = 4  # a held file that fails the check is repaired, within the budget it already holds
-        h.prioritize_files(wanted)
-        h.prioritize_pieces(_pieces_for(ti, indices))
     if added:
         print(f"[pirateface] smart-seed: re-added {added} held torrents; libtorrent is checking their files")
 

@@ -1,0 +1,193 @@
+# Labs Provenance Standard v1
+
+Cryptographic release provenance for open-weight model torrents using stock OpenSSH `SSHSIG` Ed25519 signatures.
+
+## Overview
+
+A BitTorrent infohash proves that downloaded bytes match a torrent's `info` dictionary, but by itself it does not prove which lab authored the release. Labs Provenance v1 lets a model publisher sign a deterministic release statement over a torrent's Packing Standard v1.1 `btmh` (BEP 52 SHA-256 infohash) with a standard OpenSSH Ed25519 key.
+
+Anyone can verify a signature offline using stock `ssh-keygen` and an `allowed_signers` file, with zero dependency on Pirate Face servers or custom cryptographic libraries. Online verification additionally checks external key anchors and revocation state.
+
+Design choices fixed by this specification:
+
+- **Signature primitive:** OpenSSH `SSHSIG` (version 1) detached signatures.
+- **Key algorithm:** Ed25519 (`ssh-ed25519`) only.
+- **Namespace:** `pirateface-v1` (`-n pirateface-v1`).
+- **Signed digest:** always the Packing Standard v1.1 `btmh` (64 lowercase hex SHA-256 of `bencode(info)`).
+- **Key identity:** 1-to-many revocable org signing keys bound to an org namespace and domain via at least one external anchor (X post or DNS TXT).
+
+## 1. Canonical Signed Payload
+
+The signed message MUST be UTF-8 encoded, use LF (`0x0A`) line endings, have no trailing spaces on any line, and end with a single trailing LF:
+
+```text
+pirateface-provenance-v1
+repo: <org>/<repo>
+rev: <revision>
+btmh: <v1.1_btmh>
+```
+
+Byte-for-byte grammar:
+
+```text
+"pirateface-provenance-v1\n"
+"repo: " <org> "/" <repo> "\n"
+"rev: " <revision> "\n"
+"btmh: " <v1.1_btmh> "\n"
+```
+
+### Field rules
+
+| Field | Format | Rules |
+| --- | --- | --- |
+| Header | `pirateface-provenance-v1` | Exact literal first line. |
+| `repo` | `<org>/<repo>` | Canonical repository identifier preserving exact case (e.g. `unsloth/Qwen4-35B-A3B-GGUF`). No leading/trailing slashes or whitespace. |
+| `rev` | `<revision>` | Immutable 40-character lowercase hex Git commit SHA (e.g. `3ef64303abd0e81681d257437fc35d1ab0d49519`). Mutable branch refs such as `main` MUST NOT be signed. |
+| `btmh` | `<v1.1_btmh>` | 64-character lowercase hex SHA-256 of `bencode(info)` for the Packing Standard v1.1 torrent (raw hex without `urn:btmh:1220` prefix). |
+
+### Why v1.1 `btmh` is mandatory
+
+Under [Packing Standard v1.1](PACKING_SPEC.md), `info.name` for a `repo@revision` pack is `<org>--<repo>@<commit_12>`, whereas legacy v1.0 torrents used the bare `<repo>` name. Changing `info.name` changes both `btih` and `btmh`.
+
+Active swarms may temporarily serve a v1.0 torrent while migrating to v1.1. Signing the v1.1 `btmh` exclusively guarantees that:
+
+1. Flipping a live listing from v1.0 to v1.1 never invalidates previously issued lab signatures.
+2. Every signature commits via SHA-256 to the BEP 52 Merkle roots of all files in the release, rather than SHA-1 (`btih`).
+
+Signing tools MUST resolve or verify the v1.1 `btmh` and MUST refuse to silently sign a v1.0 `btmh`.
+
+## 2. Signature Format (`SSHSIG`)
+
+Signatures follow OpenSSH's `PROTOCOL.sshsig` detached signature format:
+
+- **Format version:** `1` (magic preamble `SSHSIG`).
+- **Key type:** `ssh-ed25519` only. Verifiers MUST reject signatures created with other key types (such as RSA or ECDSA).
+- **Namespace:** `pirateface-v1`. Verifiers MUST require `-n pirateface-v1` so signatures from git commits, SSH logins, or other applications cannot be replayed as model provenance.
+- **Hash algorithm:** `sha512` (OpenSSH default) or `sha256`.
+- **Encoding:** standard ASCII-armored PEM block delimited by `-----BEGIN SSH SIGNATURE-----` and `-----END SSH SIGNATURE-----` using LF line endings.
+
+## 3. Key Identity, Lifecycle, and Anchors
+
+An organization can hold multiple revocable signing keys over time (for key rotation, separate release pipelines, or hardware isolation). Keys are modeled 1-to-many per organization namespace rather than 1:1 per user account.
+
+### Key record fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `key_id` | string | Unique principal identifier for the key (used as `-I <key_id>` in `allowed_signers`). |
+| `org_namespace` | string | Organization namespace claimed by the key (e.g. `acme`). |
+| `domain` | string (optional) | Organization domain used for DNS TXT anchoring (e.g. `acme.ai`). |
+| `public_key` | string | OpenSSH Ed25519 public key (`ssh-ed25519 <base64>`). |
+| `valid_from` | ISO-8601 UTC | Timestamp from which the key is valid. |
+| `revoked_at` | ISO-8601 UTC or null | Timestamp when the key was revoked, or `null` if active. |
+| `anchor_status` | enum | One of `unanchored`, `anchored`, or `revoked`. |
+| `anchor_type` | string or null | External anchor kind (`x` or `dns_txt`), or `null` if unanchored. |
+| `anchor_ref` | string or null | Public reference to the external anchor (X post URL or `_pirateface.<domain>`). |
+
+### Lifecycle and trust semantics
+
+1. **Staged (`unanchored`):** Running `pf keygen` generates an Ed25519 keypair locally and attempts a silent registration that stages the public key as `unanchored`. Because anyone can register an unanchored key for any organization name, verifiers MUST flag `unanchored` keys explicitly as `unanchored` and MUST NEVER report them as anchored or verified organization identity.
+2. **Anchored (`anchored`):** A key becomes `anchored` once bound by at least one external anchor:
+   - **X (Twitter) post (primary default):** A public post from the organization's official X account stating the organization namespace, `key_id`, and OpenSSH SHA-256 fingerprint:
+     ```text
+     Pirate Face signing key for <org>: <key_id> SHA256:<fingerprint>
+     ```
+   - **DNS TXT record (fallback for labs not using X):** A TXT record published at `_pirateface.<domain>`:
+     ```text
+     _pirateface.<domain>. IN TXT "v=pf1; org=<org>; key_id=<key_id>; fp=SHA256:<fingerprint>"
+     ```
+3. **Revoked (`revoked`):** When `revoked_at` is set, the key is revoked. Online verifiers MUST reject signatures made by revoked keys and display the revocation timestamp.
+
+### Online verification rules
+
+When verifying online, a verifier MUST check all of the following before reporting a release as verified:
+
+1. The SSHSIG parses cleanly as `ssh-ed25519` in namespace `pirateface-v1`.
+2. The public key embedded in the SSHSIG matches the key record returned for `key_id`.
+3. `ssh-keygen -Y verify` succeeds over the exact canonical payload bytes for `<org>/<repo>`, `<revision>`, and `<v1.1_btmh>`.
+4. If the key record carries `org_namespace`, it matches `<org>` from `repo: <org>/<repo>` (case-insensitive).
+5. `revoked_at` is null (not revoked) and `valid_from` is not in the future.
+6. `anchor_status` is `anchored`. If the signature is cryptographically valid but `anchor_status` is `unanchored`, the verifier MUST flag it as `unanchored` and MUST NOT report it as anchored.
+
+## 4. Offline Verification with Stock OpenSSH
+
+Offline verification requires only stock OpenSSH (`ssh-keygen` >= 8.2) and an `allowed_signers` file containing the trusted lab's public key.
+
+### `allowed_signers` format
+
+Each line binds a `key_id` principal to the `pirateface-v1` namespace and an Ed25519 public key:
+
+```text
+<key_id> namespaces="pirateface-v1" ssh-ed25519 <base64-key-blob>
+```
+
+Example:
+
+```text
+acme/pfk-a1b2c3d4e5f6 namespaces="pirateface-v1" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...
+```
+
+### Signing with stock `ssh-keygen`
+
+Write the canonical payload (LF endings, single trailing newline) to `payload.txt`:
+
+```sh
+printf 'pirateface-provenance-v1\nrepo: %s\nrev: %s\nbtmh: %s\n' \
+  'unsloth/Qwen4-35B-A3B-GGUF' \
+  '3ef64303abd0e81681d257437fc35d1ab0d49519' \
+  'd0ec013e7d72f63c5e181f81e1d0defffdb2a0343fb1d72621c678af412d0815' \
+  > payload.txt
+
+ssh-keygen -Y sign -f path/to/id_ed25519 -n pirateface-v1 < payload.txt > model.sig
+```
+
+### Verifying with stock `ssh-keygen`
+
+```sh
+ssh-keygen -Y verify \
+  -f allowed_signers \
+  -I acme/pfk-a1b2c3d4e5f6 \
+  -n pirateface-v1 \
+  -s model.sig < payload.txt
+```
+
+On success, OpenSSH exits `0` and prints:
+
+```text
+Good "pirateface-v1" signature for acme/pfk-a1b2c3d4e5f6 with ED25519 key SHA256:...
+```
+
+To discover which principal in `allowed_signers` matches a signature before verifying:
+
+```sh
+ssh-keygen -Y find-principals -f allowed_signers -s model.sig
+```
+
+## 5. CLI Usage
+
+`pirateface` provides three commands built directly on stock OpenSSH `SSHSIG`:
+
+```sh
+# 1. Generate a local Ed25519 signing keypair and stage it as unanchored
+pf keygen --org acme
+
+# 2. Sign a release (resolves v1.1 btmh from --btmh, --torrent, or the API)
+pf sign acme/MyModel --rev 3ef64303abd0e81681d257437fc35d1ab0d49519 \
+  --btmh d0ec013e7d72f63c5e181f81e1d0defffdb2a0343fb1d72621c678af412d0815 \
+  --out model.sig
+
+# 3. Verify offline with an allowed_signers file or public key
+pf verify acme/MyModel --rev 3ef64303abd0e81681d257437fc35d1ab0d49519 \
+  --btmh d0ec013e7d72f63c5e181f81e1d0defffdb2a0343fb1d72621c678af412d0815 \
+  --signature model.sig --allowed-signers allowed_signers --offline
+
+# 4. Verify online (fetches signatures + anchor/revocation state from the API)
+pf verify acme/MyModel --rev 3ef64303abd0e81681d257437fc35d1ab0d49519
+```
+
+## 6. Out of Scope for Phase 1 (Phase 2)
+
+The following items are intentionally deferred to Phase 2 and are not required by Phase 1 clients:
+
+- **Weekly `provenance-index` torrent dataset:** A weekly Pirate Face root-signed snapshot of anchored org keys, revocations, and release signatures distributed over BitTorrent for fully offline anchored verification when the API is unreachable.
+- **Web UI presentation:** Signed-by badges, proof popovers, and org key management pages on the web frontend.

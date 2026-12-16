@@ -57,11 +57,12 @@ def _row(torrent_hash, save_path, *, state="uploading", progress=1.0, amount_lef
 class _Stub:
     """A qBittorrent Web API stub: rows for torrents/info, a scripted torrents/add, and a call log."""
 
-    def __init__(self, *, rows=(), add="json", recheck_complete=False, recheck_http_error=False):
+    def __init__(self, *, rows=(), add="json", recheck_complete=False, recheck_http_error=False, on_info=None):
         self.rows = {r["hash"]: dict(r) for r in rows}
         self.add_mode = add
         self.recheck_complete = recheck_complete
         self.recheck_http_error = recheck_http_error
+        self.on_info = on_info
         self.calls = []
         self.deleted = []
 
@@ -144,6 +145,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/v2/app/version":
             return self._send(200, b"v5.3.1")
         if path == "/api/v2/torrents/info":
+            if stub.on_info:
+                stub.on_info()
             return self._send(200, json.dumps(list(stub.rows.values())).encode(), "application/json")
         return self._send(200, b"Ok.")
 
@@ -342,6 +345,54 @@ class OwnTorrent(_Case):
         self.assertEqual(status, RecheckStatus.SEEDING)
         self.assertEqual(stub.deleted, [])
         self.assertIn("torrents/start", stub.calls)
+
+    def test_recheck_waits_past_checking_resume_data_then_stopped_before_checking(self):
+        # Newly added torrents can pass through checkingResumeData -> stoppedDL -> checkingDL -> uploading;
+        # checkingResumeData must not poison saw_checking and bypass _RECHECK_START_GRACE.
+        states = iter(
+            [
+                {"state": "checkingResumeData", "progress": 0.0, "amount_left": 100},
+                {"state": "stoppedDL", "progress": 0.0, "amount_left": 100},
+                {"state": "checkingDL", "progress": 0.5, "amount_left": 50},
+                {"state": "uploading", "progress": 1.0, "amount_left": 0},
+            ]
+        )
+
+        def advance_after_recheck():
+            if "torrents/recheck" in stub.calls and V1 in stub.rows:
+                with contextlib.suppress(StopIteration):
+                    stub.rows[V1].update(next(states))
+
+        stub = _Stub(add="json", recheck_complete=False, on_info=advance_after_recheck)
+        stub.handle_recheck = lambda body, send: (stub.calls.append("torrents/recheck"), send(200, b"Ok."))[1]
+        with mock.patch("pirateface.seed.clients.qbittorrent.time.sleep"):
+            status = self.drive(stub, save_dir="/seeds/dest", timeout=5)
+        self.assertEqual(status, RecheckStatus.SEEDING)
+        self.assertEqual(stub.deleted, [])
+        self.assertIn("torrents/start", stub.calls)
+
+        # Once checkingDL has actually started, an incomplete non-checking state still fails immediately.
+        fail_states = iter(
+            [
+                {"state": "checkingResumeData", "progress": 0.0, "amount_left": 100},
+                {"state": "stoppedDL", "progress": 0.0, "amount_left": 100},
+                {"state": "checkingDL", "progress": 0.5, "amount_left": 50},
+                {"state": "stalledUP", "progress": 0.9, "amount_left": 10},
+            ]
+        )
+
+        def advance_fail():
+            if "torrents/recheck" in stub_fail.calls and V1 in stub_fail.rows:
+                with contextlib.suppress(StopIteration):
+                    stub_fail.rows[V1].update(next(fail_states))
+
+        stub_fail = _Stub(add="json", recheck_complete=False, on_info=advance_fail)
+        stub_fail.handle_recheck = lambda body, send: (stub_fail.calls.append("torrents/recheck"), send(200, b"Ok."))[1]
+        with mock.patch("pirateface.seed.clients.qbittorrent.time.sleep"):
+            status_fail = self.drive(stub_fail, save_dir="/seeds/dest", timeout=5)
+        self.assertEqual(status_fail, RecheckStatus.INCOMPLETE)
+        self.assertEqual(len(stub_fail.deleted), 1)
+        self.assertNotIn("torrents/start", stub_fail.calls)
 
     def test_our_own_torrent_is_removed_on_keyboard_interrupt_during_recheck(self):
         stub = _Stub(add="json", recheck_complete=False)

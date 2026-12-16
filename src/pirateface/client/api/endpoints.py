@@ -259,10 +259,11 @@ def rows_by_sha256(digests):
     return rows
 
 
-def download(path):
+def download(path, key=None):
     """A .torrent on the site (path as the API gives it), or None."""
+    headers = {"Authorization": f"Bearer {key}"} if key else _key_headers()
     with contextlib.suppress(Exception):
-        return _torrent(path)
+        return _torrent(path, headers=headers)
     return None
 
 

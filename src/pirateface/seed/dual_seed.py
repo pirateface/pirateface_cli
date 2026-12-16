@@ -96,17 +96,18 @@ def _expected_v11_name_ok(repo, new_name, status):
 
 def _is_already_v11(old_v1, status):
     """True when old_v1 itself is already a Packing Standard v1.1 torrent according to status."""
+    old_v1 = old_v1.lower()
     explicit = _explicit_v11_infohash(status)
-    if explicit and explicit == old_v1:
-        return True
-    if isinstance(status, dict) and status.get("servedSpec") == "v1.1":
+    if explicit:
+        return explicit == old_v1
+    if isinstance(status, dict) and status.get("servedSpec") == "v1.1" and not status.get("supersededBy"):
         infohash = status.get("infohash")
         if isinstance(infohash, str) and infohash.lower() == old_v1:
             return True
     return False
 
 
-def _v11_torrent_bytes(repo, old_v1, status, trackers):
+def _v11_torrent_bytes(repo, old_v1, status, trackers, key=None):
     """Fetch the authoritative v1.1 .torrent from Pirate Face for old_v1, with this account's trackers.
 
     Resolves the twin infohash from GET /api/torrents/<old_v1>, downloads /api/torrents/<new_v1>.torrent,
@@ -114,7 +115,7 @@ def _v11_torrent_bytes(repo, old_v1, status, trackers):
     twin_v1 = _v11_infohash(status)
     if not twin_v1 or twin_v1 == old_v1.lower():
         raise SeedError(f"{repo}: the site has not published a v1.1 twin for {old_v1} yet")
-    raw = api.download(f"/api/torrents/{twin_v1}.torrent")
+    raw = api.download(f"/api/torrents/{twin_v1}.torrent", key=key)
     if not raw:
         raise SeedError(f"{repo}: could not download the v1.1 .torrent ({twin_v1}) from {API}")
     try:
@@ -180,7 +181,7 @@ def _pad_files(data):
     return bep47_count, materialized
 
 
-def _source_root(entry, save_dir, old_v1):
+def _source_root(entry, save_dir, old_v1, key=None):
     """The on-disk root (folder or single file) of the 1.0 torrent in the client."""
     content_path = entry.get("content_path")
     if content_path:
@@ -192,7 +193,7 @@ def _source_root(entry, save_dir, old_v1):
         path = save_dir / name
         if path.exists():
             return path
-    old = api.download(f"/api/torrents/{old_v1}.torrent")
+    old = api.download(f"/api/torrents/{old_v1}.torrent", key=key)
     if old:
         with contextlib.suppress(RuntimeError):
             old_name = package.info(old)[0]
@@ -502,7 +503,7 @@ def dual_seed_one(client, key, repo, old_v1, status=None, dry_run=False):
         )
 
     trackers = api.trackers(key)
-    data, new_name, new_v1, new_v2 = _v11_torrent_bytes(repo, old_v1, status, trackers)
+    data, new_name, new_v1, new_v2 = _v11_torrent_bytes(repo, old_v1, status, trackers, key=key)
 
     if _has_torrent(client, new_v1, new_v2):
         plan(f"1.1 already in {client.name}: {new_name} ({new_v1})")
@@ -518,7 +519,7 @@ def dual_seed_one(client, key, repo, old_v1, status=None, dry_run=False):
     if not isinstance(raw_save, str) or not raw_save.strip():
         raise SeedError(f"{client.name} did not report a save folder for {repo} ({old_v1})")
     save_dir = Path(raw_save)
-    source_path = _source_root(entry, save_dir, old_v1)
+    source_path = _source_root(entry, save_dir, old_v1, key=key)
     _verify_on_disk(repo, source_path, files)
 
     dest_root = save_dir / new_name

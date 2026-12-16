@@ -3,10 +3,13 @@
 import contextlib
 import errno
 import hashlib
+import http.server
 import io
+import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,7 +17,10 @@ from unittest import mock
 import libtorrent as lt
 
 from pirateface import cli, ui
+from pirateface._internal import key as key_store
 from pirateface.client import api
+from pirateface.client.api import endpoints as api_endpoints
+from pirateface.client.api import transport as api_transport
 from pirateface.seed import clients, dual_seed, hybrid, package, user
 from pirateface.seed.clients.common import AlreadyPresent, RecheckStatus
 from pirateface.seed.user import SeedError
@@ -524,7 +530,7 @@ class DualSeedTests(unittest.TestCase):
                 mock.patch.object(clients, "v2_client_or_fail", return_value=client),
                 mock.patch.object(user, "load_key", return_value="pfct_test"),
                 mock.patch.object(api, "torrent_status", side_effect=lambda h, timeout=15: statuses.get(h)),
-                mock.patch.object(api, "download", side_effect=lambda p: torrents.get(p)),
+                mock.patch.object(api, "download", side_effect=lambda p, key=None: torrents.get(p)),
                 mock.patch.object(api, "trackers", return_value=TRACKERS),
             ):
                 _out, blocks = _run_captured(repo=REPO, dry_run=False)
@@ -593,6 +599,242 @@ class DualSeedTests(unittest.TestCase):
             self.assertIn("different filesystems", out)
             self.assertEqual(blocks[0][0][1], ("problem", "1"))
             self.assertFalse((save_dir / V11_NAME).exists())
+
+    def test_post_cutover_served_spec_v11_dual_seeds_in_scan_and_single_repo_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "seeds"
+            old_dir = save_dir / "TestModel"
+            old_dir.mkdir(parents=True)
+            (old_dir / "weights.bin").write_bytes(b"W" * 4096)
+
+            _v10_raw, v10_v1, v10_v2 = _make_torrent("TestModel", [("weights.bin", b"W" * 4096)])
+            v11_raw, v11_v1, _ = _make_torrent(V11_NAME, [("weights.bin", b"W" * 4096)], bare_pads=True)
+            cutover_status = {
+                "infohash": v10_v1,
+                "repo": REPO,
+                "status": "approved",
+                "supersededBy": None,
+                "revision": REV,
+                "v11Infohash": v11_v1,
+                "servedSpec": "v1.1",
+            }
+            base_row = {
+                "hash": v10_v2[:40],
+                "infohash_v1": v10_v1,
+                "infohash_v2": v10_v2,
+                "name": "TestModel",
+                "save_path": str(save_dir),
+                "content_path": str(old_dir),
+                "progress": 1.0,
+            }
+
+            # 1) Library scan mode dual-seeds a cut-over 1.0 torrent (servedSpec="v1.1" + distinct v11Infohash).
+            client_scan = _FakeClient([base_row])
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client_scan),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "torrent_status", return_value=cutover_status),
+                mock.patch.object(api, "download", return_value=v11_raw),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+            ):
+                _out, blocks = _run_captured(dry_run=False)
+            self.assertEqual(blocks, [([("model", "1 dual-seeded, 0 already dual-seeded")], None)])
+            self.assertEqual(len(client_scan.added), 1)
+            self.assertTrue((save_dir / V11_NAME / "weights.bin").exists())
+
+            # 2) Single-repo mode also finds and dual-seeds a cut-over 1.0 torrent.
+            save_dir_repo = Path(tmp) / "seeds_repo"
+            old_dir_repo = save_dir_repo / "TestModel"
+            old_dir_repo.mkdir(parents=True)
+            (old_dir_repo / "weights.bin").write_bytes(b"W" * 4096)
+            row_repo = {**base_row, "save_path": str(save_dir_repo), "content_path": str(old_dir_repo)}
+            client_repo = _FakeClient([row_repo])
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client_repo),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "torrent_status", return_value=cutover_status),
+                mock.patch.object(api, "download", return_value=v11_raw),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+            ):
+                _out, blocks = _run_captured(repo=REPO, dry_run=False)
+            self.assertEqual(blocks, [([("model", "1 dual-seeded, 0 already dual-seeded")], None)])
+            self.assertEqual(len(client_repo.added), 1)
+
+            # 3) Cut-over 1.0 torrent with supersededBy (no explicit v11Infohash) still plans the v1.1 twin.
+            superseded_status = {
+                "infohash": v10_v1,
+                "repo": REPO,
+                "status": "approved",
+                "supersededBy": v11_v1,
+                "revision": REV,
+                "v11Infohash": None,
+                "servedSpec": "v1.1",
+            }
+            save_dir_sup = Path(tmp) / "seeds_sup"
+            old_dir_sup = save_dir_sup / "TestModel"
+            old_dir_sup.mkdir(parents=True)
+            (old_dir_sup / "weights.bin").write_bytes(b"W" * 4096)
+            row_sup = {**base_row, "save_path": str(save_dir_sup), "content_path": str(old_dir_sup)}
+            client_sup = _FakeClient([row_sup])
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client_sup),
+                mock.patch.object(dual_seed, "read_key", return_value=None),
+                mock.patch.object(api, "torrent_status", return_value=superseded_status),
+                mock.patch.object(api, "download", return_value=v11_raw),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+            ):
+                _out, blocks = _run_captured(repo=REPO, dry_run=True)
+            self.assertEqual(blocks, [([("model", "1 planned, 0 already dual-seeded")], f"pf seed --dual-seed {REPO}")])
+
+            # 4) Native v1.1 torrent (no v11Infohash, no supersededBy) renamed in client skips as already v1.1.
+            native_row = {
+                "hash": v11_v1,
+                "infohash_v1": v11_v1,
+                "infohash_v2": "",
+                "name": "renamed-native-v11",
+                "save_path": str(save_dir),
+                "content_path": str(save_dir / "renamed-native-v11"),
+                "progress": 1.0,
+            }
+            native_status = {
+                "infohash": v11_v1,
+                "repo": REPO,
+                "status": "approved",
+                "supersededBy": None,
+                "revision": REV,
+                "v11Infohash": None,
+                "servedSpec": "v1.1",
+            }
+            client_native = _FakeClient([native_row])
+            with (
+                mock.patch.object(clients, "v2_client_or_fail", return_value=client_native),
+                mock.patch.object(user, "load_key", return_value="pfct_test"),
+                mock.patch.object(api, "torrent_status", return_value=native_status),
+                mock.patch.object(api, "download", side_effect=AssertionError("native v1.1 must skip before download")),
+                mock.patch.object(api, "trackers", return_value=TRACKERS),
+            ):
+                _out, blocks = _run_captured(dry_run=False)
+            self.assertEqual(blocks, [([("model", "0 dual-seeded, 1 already dual-seeded")], None)])
+            self.assertEqual(client_native.added, [])
+
+    def test_license_gated_download_sends_authorization_same_origin_and_strips_cross_origin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            save_dir = Path(tmp) / "seeds"
+            old_dir = save_dir / "TestModel"
+            old_dir.mkdir(parents=True)
+            (old_dir / "weights.bin").write_bytes(b"G" * 2048)
+
+            v10_raw, v10_v1, v10_v2 = _make_torrent("TestModel", [("weights.bin", b"G" * 2048)])
+            v11_raw, v11_v1, _ = _make_torrent(V11_NAME, [("weights.bin", b"G" * 2048)], bare_pads=True)
+            expected_auth = "Bearer pfct_gated_key"
+            site_requests = []
+            cross_requests = []
+
+            class _SiteHandler(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def log_message(self, format, *args):
+                    pass
+
+                def _send(self, code, body, ctype="application/octet-stream"):
+                    self.send_response(code)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_GET(self):
+                    auth = self.headers.get("Authorization")
+                    site_requests.append((self.path, auth))
+                    if self.path == f"/api/torrents/{v10_v1}":
+                        payload = json.dumps(
+                            {
+                                "infohash": v10_v1,
+                                "repo": REPO,
+                                "status": "approved",
+                                "supersededBy": None,
+                                "revision": REV,
+                                "v11Infohash": v11_v1,
+                                "servedSpec": "v1.1",
+                            }
+                        ).encode()
+                        return self._send(200, payload, "application/json")
+                    if self.path == "/api/trackers":
+                        return self._send(200, (TRACKERS[0] + "\n").encode(), "text/plain")
+                    if self.path in (f"/api/torrents/{v11_v1}.torrent", f"/api/torrents/{v10_v1}.torrent"):
+                        if auth != expected_auth:
+                            return self._send(401, b'{"error":"key required"}', "application/json")
+                        body = v11_raw if self.path.endswith(f"{v11_v1}.torrent") else v10_raw
+                        return self._send(200, body, "application/x-bittorrent")
+                    return self._send(404, b"not found", "text/plain")
+
+            class _CrossOriginHandler(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def log_message(self, format, *args):
+                    pass
+
+                def do_GET(self):
+                    cross_requests.append((self.path, self.headers.get("Authorization")))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-bittorrent")
+                    self.send_header("Content-Length", str(len(v11_raw)))
+                    self.end_headers()
+                    self.wfile.write(v11_raw)
+
+            site_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SiteHandler)
+            cross_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _CrossOriginHandler)
+            site_srv.daemon_threads = True
+            cross_srv.daemon_threads = True
+            t_site = threading.Thread(target=site_srv.serve_forever, daemon=True)
+            t_cross = threading.Thread(target=cross_srv.serve_forever, daemon=True)
+            t_site.start()
+            t_cross.start()
+            try:
+                site_url = f"http://127.0.0.1:{site_srv.server_address[1]}"
+                cross_url = f"http://127.0.0.1:{cross_srv.server_address[1]}"
+                # Rename torrent display name and omit content_path so _source_root also downloads the 1.0 .torrent.
+                row = {
+                    "hash": v10_v2[:40],
+                    "infohash_v1": v10_v1,
+                    "infohash_v2": v10_v2,
+                    "name": "renamed-10-display",
+                    "save_path": str(save_dir),
+                    "progress": 1.0,
+                }
+                client = _FakeClient([row])
+                clean_env = {k: v for k, v in os.environ.items() if k != "PIRATEFACE_KEY"}
+                with (
+                    mock.patch.dict(os.environ, clean_env, clear=True),
+                    mock.patch.object(key_store, "KEY_FILE", Path(tmp) / "no-such-key"),
+                    mock.patch.object(api_transport, "API", site_url),
+                    mock.patch.object(api_endpoints, "API", site_url),
+                    mock.patch.object(dual_seed, "API", site_url),
+                    mock.patch.object(clients, "v2_client_or_fail", return_value=client),
+                    mock.patch.object(user, "load_key", return_value="pfct_gated_key"),
+                ):
+                    _out, blocks = _run_captured(repo=REPO, dry_run=False)
+                    self.assertEqual(blocks, [([("model", "1 dual-seeded, 0 already dual-seeded")], None)])
+                    self.assertEqual(len(client.added), 1)
+                    self.assertIn((f"/api/torrents/{v11_v1}.torrent", expected_auth), site_requests)
+                    self.assertIn((f"/api/torrents/{v10_v1}.torrent", expected_auth), site_requests)
+
+                    # Cross-origin URL must strip Authorization even when an explicit key is passed.
+                    got_cross = api.download(f"{cross_url}/evil.torrent", key="pfct_gated_key")
+                    self.assertEqual(got_cross, v11_raw)
+                    self.assertEqual(cross_requests, [("/evil.torrent", None)])
+
+                    # Same-origin api.download() without explicit key falls back to PIRATEFACE_KEY.
+                    with mock.patch.dict(os.environ, {"PIRATEFACE_KEY": "pfct_gated_key"}):
+                        got_env = api.download(f"/api/torrents/{v11_v1}.torrent")
+                    self.assertEqual(got_env, v11_raw)
+            finally:
+                site_srv.shutdown()
+                site_srv.server_close()
+                cross_srv.shutdown()
+                cross_srv.server_close()
+                t_site.join(timeout=2)
+                t_cross.join(timeout=2)
 
     def test_cli_flag_validations(self):
         cases = [

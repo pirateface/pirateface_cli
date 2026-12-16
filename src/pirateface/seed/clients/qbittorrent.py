@@ -203,8 +203,9 @@ class QBittorrent:
         """True when the recheck finishes at 100%; False when incomplete or timed out.
 
         torrents/recheck is asynchronous: qBittorrent can still report the pre-check paused/stopped
-        state briefly before transitioning into checking*. Allow a short startup grace window before
-        treating a non-checking incomplete state as a finished failed recheck.
+        or checkingResumeData state briefly before transitioning into checkingDL/checkingUP. Allow a
+        short startup grace window before treating a non-checking incomplete state as a finished
+        failed recheck.
         """
         now = time.monotonic()
         deadline = now + timeout
@@ -215,7 +216,9 @@ class QBittorrent:
             if not current:
                 raise RuntimeError("qBittorrent removed the torrent during its recheck")
             state = current.get("state", "").casefold()
-            if "check" in state:
+            if state == "checkingresumedata":
+                sleep_for = min(0.25, max(0.0, deadline - time.monotonic()))
+            elif "check" in state:
                 saw_checking = True
                 sleep_for = min(2.0, max(0.0, deadline - time.monotonic()))
             else:

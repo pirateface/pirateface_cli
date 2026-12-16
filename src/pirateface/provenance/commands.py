@@ -64,7 +64,7 @@ def run_keygen(args) -> int:
         if reg.registered:
             if reg.key_id and reg.key_id != key_id:
                 key_id = reg.key_id
-                allowed_line = sshsig.format_allowed_signers(key_id, kp.public_key)
+                allowed_line = sshsig.format_allowed_signers(org or key_id, kp.public_key)
             status_label = f"{reg.status} (staged)" if reg.status == "unanchored" else reg.status
         else:
             status_label = f"unanchored (local only; registration skipped: {reg.reason})"
@@ -114,14 +114,22 @@ def run_sign(args) -> int:
         sys.stdout.write(payload_bytes.decode("utf-8") + "\n" + signature)
 
     if args.publish:
+        if args.anchor_url and args.domain:
+            raise ValueError("pass either --anchor-url (X anchor) or --domain (DNS TXT anchor), not both")
+        anchor = None
+        if args.anchor_url:
+            anchor = {"type": "x", "url": args.anchor_url.strip()}
+        elif args.domain:
+            anchor = {"type": "dns_txt", "domain": args.domain.strip()}
         pub = api.publish_signature(
             repo=repo,
             rev=rev,
             btmh=btmh,
             signature=signature,
             public_key=parsed.public_key,
-            org_namespace=org,
-            domain=args.domain,
+            key_id=parsed.fingerprint,
+            signed_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            anchor=anchor,
         )
         if not pub.published:
             print(f"error: failed to publish signature ({pub.detail})", file=sys.stderr)

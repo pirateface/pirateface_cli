@@ -34,7 +34,10 @@ def register(subparsers):
     sg.add_argument(
         "--out", metavar="FILE", help="write detached SSHSIG armor to FILE (canonical payload goes to stdout)"
     )
-    sg.add_argument("--domain", help="optional organization domain sent when publishing a signature")
+    sg.add_argument("--domain", help="optional DNS TXT anchor domain (sends anchor.type=dns_txt when publishing)")
+    sg.add_argument(
+        "--anchor-url", metavar="URL", help="optional X post anchor URL (sends anchor.type=x when publishing)"
+    )
     sg.add_argument("--publish", action="store_true", help="also upload the detached signature to Pirate Face")
 
     vr = subparsers.add_parser(

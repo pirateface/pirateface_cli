@@ -88,10 +88,9 @@ def fingerprint_of(key_blob: bytes) -> str:
     return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
 
 
-def derive_key_id(key_blob: bytes, org: str | None = None) -> str:
-    """Deterministic key_id principal derived from the public key blob."""
-    short = hashlib.sha256(key_blob).hexdigest()[:12]
-    return f"{org}/pfk-{short}" if org else f"pfk-{short}"
+def derive_key_id(key_blob: bytes) -> str:
+    """Canonical key_id derived from public_key: its OpenSSH SHA256:<base64> fingerprint."""
+    return fingerprint_of(key_blob)
 
 
 def parse_public_key(text: str) -> tuple[str, bytes]:
@@ -219,14 +218,15 @@ def generate_keypair(private_path: Path, *, org: str | None = None, force: bool 
     pub_text = pub.read_text(encoding="utf-8")
     canonical_pub, blob = parse_public_key(pub_text)
     fp = fingerprint_of(blob)
-    key_id = derive_key_id(blob, org=org)
+    key_id = derive_key_id(blob)
+    principal = org or key_id
     return KeyPair(
         private_path=priv,
         public_path=pub,
         public_key=canonical_pub,
         fingerprint=fp,
         key_id=key_id,
-        allowed_signers=format_allowed_signers(key_id, canonical_pub),
+        allowed_signers=format_allowed_signers(principal, canonical_pub),
     )
 
 

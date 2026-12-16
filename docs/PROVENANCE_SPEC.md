@@ -89,7 +89,7 @@ An organization can hold multiple revocable signing keys over time (for key rota
 2. **Anchored (`verified`):** A key moves to `status='verified'` once bound by at least one neutral external anchor. Anchors MUST NOT require mentioning Pirate Face or using any Pirate Face-specific label or subdomain prefix; proof binds the organization's X account or domain directly to the raw Ed25519 public key (`ssh-ed25519 <base64>`) or its OpenSSH `SHA256:<fingerprint>`:
    - **X post (`x`):** A public post from the organization's official X account containing the raw Ed25519 public key (`ssh-ed25519 <base64>`) or its `SHA256:<fingerprint>`.
    - **Web page (`web`):** Any HTTPS page on the organization's own domain (for example a docs or security page, or `/.well-known/...`) scanned for the raw Ed25519 public key or its `SHA256:<fingerprint>`.
-   - **DNS TXT record (`dns_txt`):** A neutral DNS TXT record on the organization's own domain (apex or chosen host; no `_pirateface.` prefix or Pirate Face branding required) containing the raw Ed25519 public key or its `SHA256:<fingerprint>`.
+   - **DNS TXT record (`dns_txt`):** A neutral DNS TXT record on the organization's own domain (apex or chosen host; no platform-specific subdomain prefix or Pirate Face branding required) containing the raw Ed25519 public key or its `SHA256:<fingerprint>`.
 3. **Revoked (`revoked`):** When `revoked_at` is set, the key is revoked (`key_status='revoked'`). Online verifiers MUST reject signatures made by revoked keys and display the revocation timestamp.
 
 ### HTTP API contract
@@ -118,8 +118,8 @@ An organization can hold multiple revocable signing keys over time (for key rota
 
 #### Read and verification endpoints
 
-- **`GET /api/signatures?btmh=<64-hex>`** or **`GET /api/signatures?repo=<org>/<repo>&rev=<rev>`**: returns all matching signatures with `key_status` (`verified` | `unanchored` | `revoked`) and `revoked_at` (so `pf verify` distinguishes revoked and unanchored keys from missing signatures), plus `allowed_signers` lines for `verified` keys only (`-I <org_namespace> -n pirateface-v1`).
-- **`GET /api/torrents`**: exposes only signatures from `verified` keys.
+- **`GET /api/signatures?btmh=<64-hex>`** or **`GET /api/signatures?repo=<org>/<repo>&rev=<rev>`**: returns all matching signatures with full `sshsig`, `pubkey`, `key_status` (`verified` | `unanchored` | `revoked`), and `revoked_at` (so `pf verify` performs full local cryptographic verification and distinguishes revoked and unanchored keys from missing signatures), plus `allowed_signers` lines for `verified` keys only (`-I <org_namespace> -n pirateface-v1`).
+- **`GET /api/torrents`**: exposes server-verified (`status='verified'`) signature summaries (`signingKeyId`, `orgNamespace`, `domain`, `fingerprint`, `anchorType`, `anchorProof`, `btmh`, `signedAt`) alongside torrent metadata.
 
 ### Online verification rules
 

@@ -550,28 +550,30 @@ class ProvenanceCliTests(unittest.TestCase):
             get_sig_reqs = [r for r in srv.requests if r["method"] == "GET" and r["path"] == "/api/signatures"]
             self.assertEqual(get_sig_reqs[-1]["query"].get("btmh"), [BTMH_V11])
 
-            # 1a. Verified via /api/torrents exposure with neutral web anchor when GET /api/signatures is absent (405).
+            # 1a. Verified via /api/torrents camelCase summary row (no pubkey/sshsig/status) when GET /api/signatures is 405.
             state["sig_get_status"] = 405
             state["torrents_signatures"] = [
                 {
-                    "key_id": "SHA256:test",
-                    "org_namespace": "acme",
-                    "pubkey": pub_a,
-                    "valid_from": "2026-01-01T00:00:00Z",
-                    "revoked_at": None,
-                    "key_status": "verified",
-                    "anchor": {"type": "web", "url": "https://acme.ai/security"},
+                    "signingKeyId": "key-42",
+                    "orgNamespace": "acme",
+                    "domain": "acme.ai",
+                    "fingerprint": "SHA256:testfp",
+                    "anchorType": "web",
+                    "anchorProof": "https://acme.ai/security",
                     "btmh": BTMH_V11,
-                    "sshsig": sig_a,
+                    "signedAt": "2026-12-16T00:00:00Z",
                 }
             ]
             anchored = self._pf("verify", REPO, "--rev", REV, "--json", api_url=srv.url)
             self.assertEqual(anchored.returncode, 0, anchored.stderr.decode("utf-8", "replace"))
             data = json.loads(anchored.stdout.decode("utf-8"))
             self.assertTrue(data["verified"])
-            self.assertEqual(data["status"], "anchored")
+            self.assertEqual(data["status"], "server_verified")
+            self.assertIsNone(data["signatures"][0]["signature_valid"])
+            self.assertEqual(data["signatures"][0]["anchor_status"], "anchored")
             self.assertEqual(data["signatures"][0]["anchor_type"], "web")
             self.assertEqual(data["signatures"][0]["anchor_ref"], "https://acme.ai/security")
+            self.assertEqual(data["signatures"][0]["fingerprint"], "SHA256:testfp")
 
             # 1b. Missing GET /api/signing-keys (405) with local --signature flags UNANCHORED gracefully.
             local_sig_online = self._pf(

@@ -2,7 +2,7 @@
 
 import sys
 
-from pirateface.provenance import commands, sshsig
+from pirateface.provenance import commands, sshsig, verify
 
 
 def register(subparsers):
@@ -71,7 +71,7 @@ def run(args) -> int:
     handlers = {
         "keygen": commands.run_keygen,
         "sign": commands.run_sign,
-        "verify": commands.run_verify,
+        "verify": verify.run_verify,
     }
     try:
         return handlers[args.cmd](args)

@@ -13,7 +13,7 @@ import libtorrent as lt
 from pirateface import config
 from pirateface._internal.http import user_agent as _user_agent
 from pirateface.client import alerts
-from pirateface.client.torrent.state import _handles, _lock
+from pirateface.client.torrent.state import CACHE_DIR, _handles, _lock
 
 _session = None
 
@@ -73,14 +73,13 @@ def _cleanup():
         handles = [h for h in _handles.values() if isinstance(h, lt.torrent_handle)]
     finally:
         _lock.release()
+    downloads = CACHE_DIR / "downloads"
     for h in handles:
         with contextlib.suppress(Exception):
-            path = Path(h.status().save_path) / h.torrent_file().name()
+            save_path = Path(h.status().save_path)
             _session.remove_torrent(h)
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
+            if save_path.parent == downloads:
+                shutil.rmtree(save_path, ignore_errors=True)
     close()
 
 

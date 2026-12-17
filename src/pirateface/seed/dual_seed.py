@@ -1,4 +1,4 @@
-"""pf seed --dual-seed: add the Packing Standard v1.1 torrent alongside your 1.0 torrent, keeping both active.
+"""pf seed --dual-seed: add the Model Packing Standard v1.1 torrent alongside your 1.0 torrent, keeping both active.
 
 The 1.1 twin (info.name = <org>--<repo>@<commit_12>) is fetched directly from Pirate Face by the 1.0 torrent's
 40-char v1 infohash so piece length, pad convention, and dotfile filtering match the site's 1.1 torrent byte
@@ -172,7 +172,7 @@ def _ram_plan(max_ram_gb):
 
 
 def _is_v11_name(name):
-    """True when a torrent root name already ends in the Packing Standard v1.1 @<commit_12> suffix."""
+    """True when a torrent root name already ends in the Model Packing Standard v1.1 @<commit_12> suffix."""
     return isinstance(name, str) and bool(_V11_SUFFIX.search(name))
 
 
@@ -221,7 +221,7 @@ def _v11_infohash(status):
 
 
 def _expected_v11_name_ok(repo, new_name, status):
-    """True when new_name matches Packing Standard v1.1 (<org>--<repo>@<commit_12>) for repo."""
+    """True when new_name matches Model Packing Standard v1.1 (<org>--<repo>@<commit_12>) for repo."""
     revision = status.get("revision") if isinstance(status, dict) else None
     if isinstance(revision, str) and _HEX40.fullmatch(revision):
         return new_name == packing_name(repo, revision)
@@ -230,7 +230,7 @@ def _expected_v11_name_ok(repo, new_name, status):
 
 
 def _is_already_v11(old_v1, status):
-    """True when old_v1 itself is already a Packing Standard v1.1 torrent according to status."""
+    """True when old_v1 itself is already a Model Packing Standard v1.1 torrent according to status."""
     old_v1 = old_v1.lower()
     explicit = _explicit_v11_infohash(status)
     if explicit:

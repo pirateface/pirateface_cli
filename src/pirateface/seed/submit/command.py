@@ -75,7 +75,7 @@ def submit_new(
         if reason:
             raise SeedError(f"{reason}; refusing to package or submit it")
     if name is None:
-        # A repo@revision pack is named <org>--<repo>@<commit_12> (Canonical Packing Standard v1.1). A purely
+        # A repo@revision pack is named <org>--<repo>@<commit_12> (Model Packing Standard v1.1). A purely
         # local folder pack (no commit) keeps the bare repo basename.
         name = packing_name(repo, revision) if revision and COMMIT.fullmatch(revision) else repo.split("/")[1]
     # The shared-seeds default keeps each author in their own author--model folder (seed/package.py:seeds_folder

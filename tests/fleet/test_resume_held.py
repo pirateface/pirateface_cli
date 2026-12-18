@@ -67,6 +67,7 @@ class ResumeHeldTests(unittest.TestCase):
         with (
             mock.patch.object(runner, "_get_session", return_value=self.session),
             mock.patch("pirateface.fleet.download.api.TRACKERS", ()),
+            mock.patch("pirateface.fleet.download.api.download", return_value=None),
             mock.patch("pirateface.fleet.download.api.torrent_file", return_value=data),
         ):
             t0 = time.monotonic()

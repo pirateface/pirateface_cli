@@ -267,7 +267,7 @@ def _main():
     d.add_argument(
         "--no-upload",
         action="store_true",
-        help="share nothing while downloading: libtorrent has no true zero, so uploads are capped at a byte a second",
+        help="cap swarm uploads at 1 byte/s while downloading (not zero)",
     )
     d.add_argument(
         "--no-dht",

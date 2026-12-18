@@ -46,6 +46,33 @@ def _seconds(name, default):
 METADATA_TIMEOUT = _seconds("PF_METADATA_TIMEOUT", 30.0)
 STALL_TIMEOUT = _seconds("PF_STALL_TIMEOUT", 60.0)
 PF_ONLY_STALL_TIMEOUT = _seconds("PF_ONLY_STALL_TIMEOUT", 600.0)
+
+
+def _count(name, default):
+    """The whole number >= 0 in the environment variable name, or its default when it is not one.
+
+    Refused the same way as _seconds: kept in _TIMEOUT_ERROR, never raised.
+    """
+    global _TIMEOUT_ERROR
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = -1
+    if value < 0:
+        if _TIMEOUT_ERROR is None:
+            _TIMEOUT_ERROR = f"{name}: use a whole number, 0 or more (got {raw!r})"
+        return default
+    return value
+
+
+# smart-seed: a planned model whose fetch fails this many times in a row without adding STALL_MIN_PROGRESS bytes
+# is parked for STALL_PARK_SECONDS: decide() passes over it, so the budget it reserves goes to models that arrive.
+STALL_PARK_AFTER = _count("PF_STALL_PARK_AFTER", 3)  # 0 turns parking off
+STALL_PARK_SECONDS = _seconds("PF_STALL_PARK_SECONDS", 6 * 3600.0)
+STALL_MIN_PROGRESS = 64 << 20  # 64 MiB: less than this in one attempt is no progress
 TIMEOUT_ERROR = _TIMEOUT_ERROR
 
 

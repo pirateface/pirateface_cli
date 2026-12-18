@@ -24,7 +24,39 @@ class Decision:
     skipped: list = field(default_factory=list)  # (repo_id, path or None, reason) files not fetched this cycle
 
 
-def decide(plan, held, budget_bytes, fleet_dir):
+class Stalls:
+    """Fetch attempts per model that ended without progress. After `after` in a row a model is parked until
+    `seconds` later; decide() passes over parked models, so their missing files reserve no budget while
+    models that do arrive use it. Held files of a parked model stay held and counted. When the park ends
+    the model gets one attempt; another failure without progress parks it again. Pure: the caller
+    supplies the clock."""
+
+    def __init__(self, after, seconds):
+        self.after = after
+        self.seconds = seconds
+        self._count = {}
+        self._until = {}
+
+    def record(self, infohash, progressed, now):
+        """One finished attempt. Returns the time the model is parked until when this attempt parks it."""
+        if progressed:
+            self._count.pop(infohash, None)
+            self._until.pop(infohash, None)
+            return None
+        count = self._count.get(infohash, 0) + 1
+        self._count[infohash] = count
+        if self.after > 0 and count >= self.after:
+            self._count[infohash] = self.after - 1  # one more failure after the park re-parks it
+            self._until[infohash] = now + self.seconds
+            return self._until[infohash]
+        return None
+
+    def parked(self, now):
+        """{infohash: parked until} for every model still parked at `now`."""
+        return {infohash: until for infohash, until in self._until.items() if until > now}
+
+
+def decide(plan, held, budget_bytes, fleet_dir, parked=None):
     """The fetch jobs and evictions this plan needs, in plan order (the plan's priority order).
 
         `held` is the manifest's entries with files that are gone already pruned. Bytes occupied by held
@@ -32,12 +64,18 @@ def decide(plan, held, budget_bytes, fleet_dir):
         is fetched only while the total stays within budget_bytes, evicting named held files first when the
         space is not there. A file too big for the budget is skipped without evicting anything for it. The plan's evict array is
     the set of eligible candidates, not a resolved drop list: only the least-priority candidates needed
-    to free the space are dropped, most-wanted held files never."""
+    to free the space are dropped, most-wanted held files never.
+
+    `parked` (infohash -> until, from Stalls.parked) names models whose recent fetches made no progress: their
+    missing files are neither fetched nor counted against the budget this cycle; what they hold is kept."""
     decision = Decision()
+    parked = parked or {}
     # Partials are on disk but unusable: the plan must still ask the worker to fetch them.
     held_keys = {(entry.infohash, entry.path) for entry in held if not entry.partial}
     occupied = store.occupied_bytes(fleet_dir, held)
     evict_pool = list(store.evictable(held, plan.evict))
+    # A parked model's files are kept whole: parking must not throw away what it already fetched.
+    evict_pool = [entry for entry in evict_pool if entry.infohash not in parked]
     # The plan's evict list is a set of candidates, not a drop list: order it least priority first
     # (superseded files the plan no longer lists, then the last-ranked models), so the minimum needed
     # is dropped and the most-wanted held files survive.
@@ -47,6 +85,13 @@ def decide(plan, held, budget_bytes, fleet_dir):
         ranks[model.repo_id] = rank
     evict_pool.sort(key=lambda entry: ranks.get(entry.infohash, ranks.get(entry.repo_id, len(ranks))), reverse=True)
     for rank, model in enumerate(plan.models):
+        if model.infohash in parked:
+            missing = [file for file in model.files if (model.infohash, file.path) not in held_keys]
+            if missing:
+                decision.skipped.append(
+                    (model.repo_id, None, f"parked: its last fetches added nothing; {len(missing)} files wait")
+                )
+            continue
         fitting = []
         for file in model.files:
             if (model.infohash, file.path) in held_keys:

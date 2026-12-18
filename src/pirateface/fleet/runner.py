@@ -40,6 +40,7 @@ JITTER = 0.25
 BACKOFF_START = 60  # the first pause after a failed fetch or apply; doubles to the cap
 BACKOFF_CAP = 30 * 60
 ASK_SECONDS = 120  # the startup question about unrecorded files; no answer keeps them
+_STALLS = apply.Stalls(config.STALL_PARK_AFTER, config.STALL_PARK_SECONDS)  # for the life of the process
 
 
 class _RateSnapshot:
@@ -214,14 +215,14 @@ def _apply(budget_bytes, current, fleet_dir, held, handles):
     higher-priority files, fetch the missing files, and record what was placed."""
     held.entries = [entry for entry in held.entries if on_disk(fleet_dir, entry)]
     _demote_unverified(fleet_dir, held, handles)
-    decision = apply.decide(current, held.entries, budget_bytes, fleet_dir)
+    decision = apply.decide(current, held.entries, budget_bytes, fleet_dir, _STALLS.parked(time.time()))
     for entry in decision.evictions:
         _evict(entry, fleet_dir, held, handles)
     for job in decision.jobs:
         _fetch(job, fleet_dir, held, handles)
         held.save()  # a fetch can take hours: a restart must not lose what earlier ones placed
     for repo_id, path, why in decision.skipped:
-        print(f"[pirateface] smart-seed: skipped {repo_id} {path}: {why}")
+        print(f"[pirateface] smart-seed: skipped {repo_id}{' ' + path if path else ''}: {why}")
     held.save()
 
 
@@ -361,6 +362,7 @@ def _fetch(job, fleet_dir, held, handles):
     files are recorded complete; files with partial bytes on disk are recorded as partials so the
     disk budget counts them and they can be evicted like any other held file."""
     model = job.model
+    before = _dir_allocated(torrent_dir(fleet_dir, model.infohash))
     try:
         name, placed = fetch_model(model, job.files, fleet_dir, handles)
         partials = ()
@@ -377,6 +379,10 @@ def _fetch(job, fleet_dir, held, handles):
         name = getattr(e, "torrent_name", None)
         placed = getattr(e, "placed", ())
         partials = getattr(e, "partials", ())
+    if failed:
+        _note_stall(model, _dir_allocated(torrent_dir(fleet_dir, model.infohash)) - before)
+    else:
+        _STALLS.record(model.infohash, True, time.time())
     if not name:
         _release_if_unheld(model.infohash, held, handles)
         return
@@ -412,6 +418,27 @@ def _fetch(job, fleet_dir, held, handles):
         )
     if failed:
         _release_if_unheld(model.infohash, held, handles)
+
+
+def _dir_allocated(directory):
+    """Bytes the files under one torrent's folder hold on disk (0 when it does not exist yet)."""
+    total = 0
+    with contextlib.suppress(OSError):
+        for path in Path(directory).rglob("*"):
+            with contextlib.suppress(OSError):
+                if path.is_file() and not path.is_symlink():
+                    total += allocated_bytes(path)
+    return total
+
+
+def _note_stall(model, gained):
+    """A failed fetch: count it against the model unless it added STALL_MIN_PROGRESS bytes, and say when it parks."""
+    until = _STALLS.record(model.infohash, gained >= config.STALL_MIN_PROGRESS, time.time())
+    if until is not None:
+        print(
+            f"[pirateface] smart-seed: {model.repo_id}: {_STALLS.after} fetches in a row added nothing; parked until "
+            f"{time.strftime('%H:%M', time.localtime(until))} so other planned models can use its share of the budget"
+        )
 
 
 def _release_if_unheld(infohash, held, handles):

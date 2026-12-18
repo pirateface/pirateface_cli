@@ -1,18 +1,12 @@
-"""The Smart Seeding plan: GET /api/smart-seed/plan, parsed into typed records. The endpoint answers which individual
-files the network needs most inside the pledged budget, and which held files it may evict."""
+"""The Smart Seeding plan: POST /api/smart-seed/plan, parsed into typed records. The endpoint answers which
+individual files the network needs most inside the pledged budget, and which held files it may evict."""
 
 import json
 import urllib.error
-import urllib.parse
 from dataclasses import dataclass
 
 from pirateface.client.api import request
 from pirateface.config import API
-
-# A query string past what stands in front of the site accepts is refused (414/520), which every plan
-# fetch would then read as an outage. The budget is the whole encoded URL, not the raw roots: urlencode
-# turns each separator into %2C, so measuring the joined string undercounts by two bytes per root.
-MAX_PLAN_URL_BYTES = 8_000
 
 
 class Unavailable(Exception):
@@ -86,44 +80,29 @@ def _parse(body):
     )
 
 
-def _plan_url(budget_bytes, holding):
-    """The plan URL for budget_bytes and the held roots. Roots are kept while the *encoded* URL fits
-    MAX_PLAN_URL_BYTES, measured by building the real URL, so the separator expansion, `holding=`, the
-    other parameters, the path and the query mark are all counted rather than assumed.
-
-    Truncation is reported, never silent: a dropped root is also missing from the server's evict advice,
-    so a node that hits this needs to know. An empty `holding=` is never sent.
-    """
-    roots = list(dict.fromkeys(holding))
-    sent = len(roots)
-    while True:
-        params = {"budget_bytes": budget_bytes}
-        if roots:
-            params["holding"] = ",".join(roots)
-        url = f"{API}/api/smart-seed/plan?" + urllib.parse.urlencode(params)
-        if len(url) <= MAX_PLAN_URL_BYTES or not roots:
-            break
-        roots.pop()
-    if len(roots) < sent:
-        print(
-            f"[pirateface] smart-seed: the plan request fits {len(roots)} of {sent} held file roots; "
-            f"the rest are not offered for eviction this cycle"
-        )
-    return url
+def _plan_json(budget_bytes, holding):
+    """The POST body: the budget and every unique held root, deduplicated in order."""
+    return json.dumps({"budget_bytes": budget_bytes, "holding": list(dict.fromkeys(holding))}).encode()
 
 
 def fetch(budget_bytes, holding):
-    """The plan for budget_bytes, asking with the held file roots. Raises Unavailable with the message the
-    user needs when there is no usable plan: a 404 (the endpoint is not deployed yet), an error status, no
-    answer, or a body this client cannot read."""
-    url = _plan_url(budget_bytes, holding)
+    """The plan for budget_bytes, asking POST /api/smart-seed/plan with the held file roots in the JSON
+    body. Raises Unavailable with the message the user needs when there is no usable plan: a 404 (the
+    endpoint is not deployed yet), an error status, no answer, or a body this client cannot read."""
+    url = f"{API}/api/smart-seed/plan"
     try:
-        with request(url, 30) as answer:
+        with request(
+            url,
+            30,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            data=_plan_json(budget_bytes, holding),
+        ) as answer:
             body = json.loads(answer.read())
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise Unavailable(
-                "the server does not offer a Smart Seeding plan yet: GET /api/smart-seed/plan is not deployed"
+                "the server does not offer a Smart Seeding plan yet: POST /api/smart-seed/plan is not deployed"
             ) from e
         if e.code >= 500:
             raise Unavailable(f"the server answered {e.code} to the Smart Seeding plan request") from e

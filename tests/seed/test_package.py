@@ -1,0 +1,83 @@
+"""Tests for the Hugging Face cache links pf seed is willing to read through."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from pirateface.seed.package import _allowed_link
+
+
+class AllowedLinkTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.cache = self.root / "hub"
+        self.model = self.cache / "models--Acme--TestModel"
+        self.snapshot = self.model / "snapshots" / "3e22aa0741b856d64e3276538d9822e8550a5c16"
+        self.snapshot.mkdir(parents=True)
+        (self.model / "blobs").mkdir()
+        (self.cache / "blobs" / "44").mkdir(parents=True)
+
+    def blob(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"model data")
+        return path.resolve()
+
+    def test_file_inside_snapshot(self):
+        self.assertTrue(_allowed_link(self.blob(self.snapshot / "model.gguf"), self.snapshot))
+
+    def test_classic_per_repo_blob(self):
+        blob = self.blob(self.model / "blobs" / ("a" * 64))
+        self.assertTrue(_allowed_link(blob, self.snapshot))
+
+    def test_classic_per_repo_sha1_blob(self):
+        # Hugging Face names small git blobs by their 40-hex sha1, LFS files by 64-hex sha256.
+        blob = self.blob(self.model / "blobs" / ("a" * 40))
+        self.assertTrue(_allowed_link(blob, self.snapshot))
+
+    def test_shared_store_blob(self):
+        blob = self.blob(self.cache / "blobs" / "44" / ("4" * 64))
+        self.assertTrue(_allowed_link(blob, self.snapshot))
+
+    def test_shared_store_blob_without_prefix_folder(self):
+        blob = self.blob(self.cache / "blobs" / ("4" * 64))
+        self.assertFalse(_allowed_link(blob, self.snapshot))
+
+    def test_shared_store_prefix_directory(self):
+        # A symlink to the prefix folder would let stage() walk into blobs of other repos and sidecar files.
+        prefix = self.cache / "blobs" / "44"
+        self.blob(prefix / ("4" * 64))
+        self.blob(prefix / ".refs")
+        self.assertFalse(_allowed_link(prefix.resolve(), self.snapshot))
+
+    def test_classic_blobs_directory(self):
+        self.assertFalse(_allowed_link((self.model / "blobs").resolve(), self.snapshot))
+
+    def test_blob_with_a_non_hash_name(self):
+        self.assertFalse(_allowed_link(self.blob(self.cache / "blobs" / "44" / "weights.gguf"), self.snapshot))
+
+    def test_blob_of_another_repo(self):
+        other = self.cache / "models--Acme--OtherModel"
+        blob = self.blob(other / "blobs" / ("b" * 64))
+        self.assertFalse(_allowed_link(blob, self.snapshot))
+
+    def test_shared_store_of_another_cache(self):
+        blob = self.blob(self.root / "other" / "blobs" / "44" / ("4" * 64))
+        self.assertFalse(_allowed_link(blob, self.snapshot))
+
+    def test_file_outside_the_cache(self):
+        self.assertFalse(_allowed_link(self.blob(self.root / "secrets" / "key"), self.snapshot))
+
+    def test_missing_file(self):
+        self.assertFalse(_allowed_link(self.cache / "blobs" / "44" / ("0" * 64), self.snapshot))
+
+    def test_snapshot_outside_a_repo(self):
+        folder = self.root / "plain-model"
+        folder.mkdir()
+        blob = self.blob(self.cache / "blobs" / "44" / ("4" * 64))
+        self.assertFalse(_allowed_link(blob, folder))
+
+
+if __name__ == "__main__":
+    unittest.main()

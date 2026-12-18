@@ -20,27 +20,40 @@ def _is_junction(p):
     return getattr(os.path, "isjunction", None) is not None and os.path.isjunction(p)
 
 
+def _is_hex(name, lengths):
+    # HF names LFS blobs by sha256 (64 hex) and small git blobs by sha1 (40 hex).
+    return len(name) in lengths and all(c in "0123456789abcdef" for c in name.lower())
+
+
 def _allowed_link(target, src):
-    """True when a link inside src may be read through: its target stays inside src, or is a Hugging Face
-    hub cache blob (<cache>/models--<author>--<name>/blobs/<hash>) of the repo src sits under
-    (<cache>/models--<author>--<name>/snapshots/<revision>). Anything else is refused."""
+    """True when a link inside src may be read through: its target stays inside src, or is a blob file of
+    the Hugging Face hub repo src is a snapshot of. huggingface_hub >= 2.7 keeps blobs either in the classic
+    per-repo <cache>/models--<repo>/blobs/<hash> or in the cache-wide shared store
+    <cache>/blobs/<hash-prefix>/<hash>. Only actual blob files are accepted: a link to a prefix directory
+    would otherwise let stage() walk into blobs belonging to other repos. Anything else is refused."""
     if target.is_relative_to(src):
         return True
-    if not target.exists() and not target.is_symlink():
+    if not target.is_file() or not _is_hex(target.name, (40, 64)):
         return False
-    parent = target.parent
-    if parent.name != "blobs":
-        return False
-    model_dir = parent.parent
-    if not model_dir.name.startswith(HF_HUB):
-        return False
-    if not (model_dir / "snapshots").is_dir():
+
+    model_dir = None
+    for d in src.parents:
+        if d.name.startswith(HF_HUB) and (d / "snapshots").is_dir():
+            model_dir = d
+            break
+    if model_dir is None:
         return False
     try:
         src.relative_to(model_dir / "snapshots")
     except ValueError:
         return False
-    return True
+
+    parent = target.parent
+    blobs = model_dir / "blobs"  # classic, one blobs folder per repo
+    shared = model_dir.parent / "blobs"  # huggingface_hub >= 2.7, shared by every repo in the cache
+    if parent == blobs:
+        return True
+    return parent.parent == shared and _is_hex(parent.name, (2,))
 
 
 def seeds_folder(repo, v1):

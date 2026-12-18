@@ -45,12 +45,17 @@ def _torrent_params(model):
     it is listed there so the commit-pinned web seed and file list are known without waiting on a peer."""
     atp = lt.parse_magnet_uri(_magnet(model.infohash))
     atp.trackers = list(api.TRACKERS)
-    try:
-        data = api.torrent_file(model.repo_id)
-    except api.Unreachable:
-        data = None
-    except api.LicenseRequired:
-        data = None  # a gate the site may lift later; the magnet still works without the pinned file list
+    # The plan names the exact torrent by infohash, while the repo's current .torrent may be a newer revision.
+    # Ask for the planned torrent first, so its web seeds stay attached; only if the site has no copy of it,
+    # fall back to the repo's listed .torrent.
+    data = api.download(f"/api/torrents/{model.infohash}.torrent")
+    if not data:
+        try:
+            data = api.torrent_file(model.repo_id)
+        except api.Unreachable:
+            data = None
+        except api.LicenseRequired:
+            data = None  # a gate the site may lift later; the magnet still works without the pinned file list
     if data:
         with contextlib.suppress(RuntimeError):
             ti = lt.torrent_info(data)

@@ -101,7 +101,7 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 | `PF_API_BASE` | trust lookup base for `pf origin` (falls back to `PF_API`) |
 | `PF_NO_RESCUE` | `1` = don't send the rescue request for a missing model |
 | `PF_DEBUG` | `1` = verbose libtorrent alerts and debug output |
-| `PF_NO_UPLOAD` | `1` = share nothing while downloading (capped at 1 byte/s); overrides `PF_MAX_UPLOAD_RATE` |
+| `PF_NO_UPLOAD` | `1` = cap swarm uploads at 1 byte/s, not zero; cannot be combined with `PF_MAX_UPLOAD_RATE` |
 | `PF_MAX_UPLOAD_RATE` | decimal MB/s cap on swarm uploads, e.g. `5` for 5 MB/s (same range and validation as `--max-upload-rate`; invalid values are rejected at startup) |
 | `PF_NO_DHT` | `1` = no DHT: peers come from trackers and web seeds only. The DHT announces infohashes to the public distributed hash table; LSD is also disabled |
 | `PF_HASHING_THREADS` | files hashed in parallel while building a torrent (1-256; `--hashing-threads` overrides) |
@@ -111,7 +111,7 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 
 Downloads use libtorrent's defaults: listen on `0.0.0.0:0,[::]:0` (change via `PF_LISTEN`; bind loopback only via `PF_NO_INCOMING`), DHT peer discovery (LSD is disabled), and uncapped upload while downloading. UPnP port mapping is disabled, and no port is opened for a downloading client.
 
-These settings also apply in Hugging Face hook mode, where no CLI flags are parsed: `PF_NO_UPLOAD`, `PF_MAX_UPLOAD_RATE` and `PF_NO_DHT` become the session's defaults, and explicit `pf download` flags still override them. In hook mode the fetched torrent stays open (and seeding) for the life of the Python process unless capped or disabled, so a long-running process such as a training run uploads at no limit unless you set one.
+These settings also apply in Hugging Face hook mode, where no CLI flags are parsed: `PF_NO_UPLOAD`, `PF_MAX_UPLOAD_RATE` and `PF_NO_DHT` become the session's defaults, and explicit `pf download` flags still override them. In hook mode the fetched torrent stays open (and seeding) for the life of the Python process with uploads governed by these caps, so a long-running process such as a training run uploads at no limit unless you set one.
 
 ## Development
 

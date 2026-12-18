@@ -127,6 +127,12 @@ def _add_smart_seed_options(fl, budget_required=True):
         metavar="MB/s",
         help="cap Smart Seeding's upload at this many decimal MB/s (default: unlimited)",
     )
+    fl.add_argument(
+        "--name",
+        type=_work_name,
+        help="optional label for this Smart Seeding node, sent with every beat and plan request "
+        "(1 to 24 letters, digits, . _ -)",
+    )
 
 
 def _hashing_threads(value):

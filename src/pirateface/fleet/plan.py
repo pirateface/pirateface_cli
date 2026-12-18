@@ -81,13 +81,19 @@ def _parse(body):
     )
 
 
-def fetch(budget_bytes, holding):
-    """The plan for budget_bytes, asking with the held file roots. Raises Unavailable with the message the
-    user needs when there is no usable plan: a 404 (the endpoint is not deployed yet), an error status, no
-    answer, or a body this client cannot read."""
+def fetch(budget_bytes, holding, node_id=None, name=None):
+    """The plan for budget_bytes, asking with the held file roots, and carrying this node's identity
+    (node_id, and the optional --name label) so the site can account per node once it keys Smart Seeding
+    by (account, node_id) (#426). Raises Unavailable with the message the user needs when there is no
+    usable plan: a 404 (the endpoint is not deployed yet), an error status, no answer, or a body this
+    client cannot read."""
     params = {"budget_bytes": budget_bytes}
     if holding:
         params["holding"] = ",".join(holding)
+    if node_id:
+        params["node_id"] = node_id
+    if name:
+        params["name"] = name
     url = f"{API}/api/smart-seed/plan?" + urllib.parse.urlencode(params)
     try:
         with request(url, 30) as answer:

@@ -249,7 +249,11 @@ def _main():
     )
     d.add_argument("repo_id", help="a repo id, or a magnet:? URI or bare infohash (40-hex v1, 64-hex v2)")
     d.add_argument("--revision")
-    d.add_argument("--local-dir", help="put the files in this folder instead of the Hugging Face cache")
+    d.add_argument(
+        "--local-dir",
+        help="download destination (default: Hugging Face cache for repo IDs; "
+        "current directory for magnets and infohashes)",
+    )
     d.add_argument("--hf-first", action="store_true", help="Hugging Face first, the swarm only when it fails")
     d.add_argument(
         "--accept-terms",

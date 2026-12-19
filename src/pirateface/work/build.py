@@ -48,7 +48,29 @@ def _saved_progress(saved, job, name, plen, have_proofs):
 
 
 def _keep_blocks(blocks, done, partial, name, plen):
-    """Keep kept files and partial block hashes for the proof pass."""
+    """Keep kept files and partial block hashes for the proof pass, refusing corrupt saved hashes."""
+    decoded = []
+    for f in done:
+        try:
+            path, raw, size = f["path"], f.get("hashes"), f["size"]
+        except (AttributeError, KeyError, TypeError) as e:
+            raise ValueError(f"saved done entry is malformed: {e}") from e
+        if not (isinstance(raw, list) and len(raw) == 3 and all(isinstance(h, str) for h in raw)):
+            raise ValueError(f"saved hashes are malformed for {path}")
+        try:
+            root, layer, v1 = (bytes.fromhex(h) for h in raw)
+        except ValueError as e:
+            raise ValueError(f"saved hashes are not hex for {path}") from e
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise ValueError(f"saved size is invalid for {path}")
+        pieces = (size + plen - 1) // plen
+        if len(root) != (32 if size else 0):
+            raise ValueError(f"saved pieces root has the wrong length for {path}")
+        if len(layer) != (0 if size <= plen else 32 * pieces):
+            raise ValueError(f"saved piece layer has the wrong length for {path}")
+        if len(v1) != 20 * pieces:
+            raise ValueError(f"saved v1 piece hashes have the wrong length for {path}")
+        decoded.append((path, root, layer))
     if blocks is not None:
         if (
             not done
@@ -63,6 +85,8 @@ def _keep_blocks(blocks, done, partial, name, plen):
         blocks.keep(kept)
         if partial:
             blocks.verify_partial(partial["path"], bytes.fromhex(partial["roots"]), plen)
+        for path, root, layer in decoded:
+            blocks.verify_file(path, root, layer, plen)
 
 
 def _lease(key, job, total, name, lease):

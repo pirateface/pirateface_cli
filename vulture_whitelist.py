@@ -18,3 +18,4 @@ _.addheaders  # urllib OpenerDirector.addheaders, read by urllib (seed/clients.p
 _.bar_format  # tqdm bar_format, read by tqdm on each redraw (ui.py)
 _.initial  # tqdm's initial count, read when formatting the average rate (ui.py)
 _.last_print_n  # tqdm's previous count, read when updating its rate (ui.py)
+_.__context__  # exception chaining, read by the interpreter (work/source.py)

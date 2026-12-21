@@ -1,0 +1,217 @@
+"""#429: held files also seed through their per-file torrents, once per pieces root."""
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import libtorrent as lt
+
+from pirateface.client.api import transport as api_transport
+from pirateface.fleet import per_file, runner
+from pirateface.fleet.store import HeldFile, Store
+
+V1 = "a" * 40
+V2 = "b" * 64
+ROOT = "c" * 64
+
+
+def _held(infohash=V1, path="x.bin", root=ROOT, size=10**9):
+    return HeldFile(
+        path=path, file_root=root, infohash=infohash, repo_id="org/Name", torrent_name="Name", size_bytes=size
+    )
+
+
+def _model_ti(v1=V1, v2=V2):
+    return SimpleNamespace(info_hashes=lambda: SimpleNamespace(v1=v1, v2=v2))
+
+
+def _handles(*infohashes):
+    return {ih: SimpleNamespace(torrent_file=_model_ti) for ih in infohashes}
+
+
+class SharedTests(unittest.TestCase):
+    """A sibling is another upload only when it is neither the model's v1 nor its v2 infohash."""
+
+    def test_own_v1_sibling_is_not_shared(self):
+        self.assertFalse(per_file._shared({"siblings": [{"infohash": V1}]}, _model_ti()))
+
+    def test_own_v2_sibling_is_not_shared(self):
+        self.assertFalse(per_file._shared({"siblings": [{"infohash": V2}]}, _model_ti()))
+
+    def test_other_upload_is_shared(self):
+        listed = {"siblings": [{"infohash": V1}, {"infohash": "d" * 40}]}
+        self.assertTrue(per_file._shared(listed, _model_ti()))
+
+    def test_no_siblings_is_not_shared(self):
+        self.assertFalse(per_file._shared({"siblings": None}, _model_ti()))
+
+
+class SyncTests(unittest.TestCase):
+    def setUp(self):
+        per_file._not_shared.clear()
+        patches = [
+            mock.patch.object(per_file, "_verified", return_value=True),
+            mock.patch.object(per_file, "_load", return_value=object()),
+            mock.patch.object(per_file, "_params", return_value=object()),
+            mock.patch.object(per_file, "_get_session"),
+            mock.patch.object(api_transport, "_down_until", 0.0),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.listed = {"siblings": [{"infohash": "d" * 40}], "torrent": "/api/files/x.torrent"}
+
+    def test_one_per_file_torrent_per_pieces_root(self):
+        """Two held copies of one file (same pieces root, two model torrents) join its swarm once."""
+        entries = [_held(V1, "x.bin"), _held("e" * 40, "y.bin")]
+        file_handles = {}
+        with mock.patch.object(per_file.api, "file_root", return_value=self.listed) as lookup:
+            per_file.sync(entries, Path("/fleet"), _handles(V1, "e" * 40), file_handles)
+            per_file.sync(entries, Path("/fleet"), _handles(V1, "e" * 40), file_handles)
+        self.assertEqual(len(file_handles), 1)
+        self.assertEqual(lookup.call_count, 1)
+
+    def test_not_shared_for_one_entry_is_shared_for_another(self):
+        """The only sibling is entry A's own upload: A has no other upload, but for B (same file) A is one."""
+        a, b = _held(V1, "x.bin"), _held("e" * 40, "y.bin")
+        handles = {
+            V1: SimpleNamespace(torrent_file=_model_ti),
+            "e" * 40: SimpleNamespace(torrent_file=lambda: _model_ti("e" * 40, "f" * 64)),
+        }
+        listed = {"siblings": [{"infohash": V1}], "torrent": "/api/files/x.torrent"}
+        file_handles = {}
+        with mock.patch.object(per_file.api, "file_root", return_value=listed):
+            per_file.sync([a, b], Path("/fleet"), handles, file_handles)
+        self.assertEqual(list(file_handles), [("e" * 40, "y.bin")])
+
+    def test_not_shared_is_not_looked_up_again_until_it_expires(self):
+        entries = [_held()]
+        with (
+            mock.patch.object(per_file.api, "file_root", return_value={"siblings": [{"infohash": V1}]}) as lookup,
+            mock.patch.object(per_file.time, "monotonic", return_value=1000.0),
+        ):
+            per_file.sync(entries, Path("/fleet"), _handles(V1), {})
+            per_file.sync(entries, Path("/fleet"), _handles(V1), {})
+        self.assertEqual(lookup.call_count, 1)
+        with (
+            mock.patch.object(per_file.api, "file_root", return_value=self.listed) as lookup,
+            mock.patch.object(per_file.time, "monotonic", return_value=1000.0 + per_file.NOT_SHARED_FOR),
+        ):
+            file_handles = {}
+            per_file.sync(entries, Path("/fleet"), _handles(V1), file_handles)
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(len(file_handles), 1)
+
+    def test_unlisted_file_is_cached(self):
+        entries = [_held()]
+        with mock.patch.object(per_file.api, "file_root", return_value=None) as lookup:
+            per_file.sync(entries, Path("/fleet"), _handles(V1), {})
+            per_file.sync(entries, Path("/fleet"), _handles(V1), {})
+        self.assertEqual(lookup.call_count, 1)
+
+    def test_no_answer_from_the_site_is_not_cached(self):
+        """file_root() also returns None when the site is unreachable: that file is asked about again."""
+        entries = [_held()]
+        with (
+            mock.patch.object(per_file.api, "file_root", return_value=None) as lookup,
+            mock.patch.object(per_file.time, "monotonic", return_value=1000.0),
+            mock.patch.object(api_transport, "_down_until", 1030.0),
+        ):
+            per_file.sync(entries, Path("/fleet"), _handles(V1), {})
+            per_file.sync(entries, Path("/fleet"), _handles(V1), {})
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(per_file._not_shared, {})
+
+    def test_gone_entry_leaves_its_swarm(self):
+        h = object()
+        file_handles = {(V1, "x.bin"): h}
+        with mock.patch.object(per_file.api, "file_root") as lookup:
+            per_file.sync([], Path("/fleet"), {}, file_handles)
+        self.assertEqual(file_handles, {})
+        per_file._get_session.return_value.remove_torrent.assert_called_once_with(h)
+        lookup.assert_not_called()
+
+
+class LeaveTests(unittest.TestCase):
+    def test_already_removed_handle_does_not_raise(self):
+        session = mock.Mock()
+        session.remove_torrent.side_effect = RuntimeError("invalid torrent handle used")
+        file_handles = {(V1, "x.bin"): object()}
+        with mock.patch.object(per_file, "_get_session", return_value=session):
+            per_file.leave((V1, "x.bin"), file_handles)
+        self.assertEqual(file_handles, {})
+
+    def test_unknown_key_is_ignored(self):
+        with mock.patch.object(per_file, "_get_session") as session:
+            per_file.leave((V1, "x.bin"), {})
+        session.assert_not_called()
+
+
+class EvictTests(unittest.TestCase):
+    def test_per_file_torrent_leaves_before_the_file_is_deleted(self):
+        """The per-file torrent seeds the same file: it must be out of the session before the unlink."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fleet = Path(tmp)
+            entry = _held(size=4)
+            path = runner.file_path(fleet, entry)
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"data")
+            held = Store(fleet)
+            held.entries = [entry]
+            seen = []
+
+            def leave(key, file_handles):
+                seen.append((key, path.exists()))
+                file_handles.pop(key, None)
+
+            file_handles = {(V1, "x.bin"): object()}
+            with mock.patch.object(per_file, "leave", side_effect=leave):
+                runner._evict(entry, fleet, held, {}, file_handles)
+            self.assertEqual(seen, [((V1, "x.bin"), True)])
+            self.assertFalse(path.exists())
+
+
+class ParamsTests(unittest.TestCase):
+    """The site's per-file torrent has no piece layers: it must hash the file before it seeds."""
+
+    def _seed(self, payload, damaged):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "model.bin").write_bytes(payload)
+            fs = lt.file_storage()
+            lt.add_files(fs, str(src / "model.bin"))
+            ct = lt.create_torrent(fs, 32 * 1024, lt.create_torrent.v2_only)
+            lt.set_piece_hashes(ct, str(src))
+            torrent = lt.bdecode(lt.bencode(ct.generate()))
+            torrent.pop(b"piece layers")
+            ti = lt.torrent_info(lt.bencode(torrent))
+            entry = _held(path="sub/x.bin", size=len(payload))
+            held = runner.file_path(Path(tmp) / "fleet", entry)
+            held.parent.mkdir(parents=True)
+            held.write_bytes(payload[:5] + bytes([payload[5] ^ damaged]) + payload[6:])
+            session = lt.session({"listen_interfaces": "127.0.0.1:0", "enable_dht": False, "enable_lsd": False})
+            h = session.add_torrent(per_file._params(ti, entry, Path(tmp) / "fleet"))
+            deadline = time.monotonic() + 30
+            while h.status().state in (lt.torrent_status.checking_files, lt.torrent_status.checking_resume_data):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+            pieces = h.status().num_pieces
+            session.remove_torrent(h)
+            return pieces, ti.num_pieces()
+
+    def test_an_intact_file_seeds_every_piece(self):
+        pieces, total = self._seed(bytes(range(256)) * 1024, damaged=0)
+        self.assertEqual(pieces, total)
+
+    def test_a_damaged_file_seeds_nothing(self):
+        """Without piece layers only the file's root is known: one flipped byte fails every piece."""
+        pieces, _total = self._seed(bytes(range(256)) * 1024, damaged=1)
+        self.assertEqual(pieces, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

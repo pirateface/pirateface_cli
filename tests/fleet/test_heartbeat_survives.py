@@ -6,7 +6,7 @@ check-in and the row expired while seeding continued.
 
     uv run --frozen python -m unittest tests.fleet.test_heartbeat_survives -v
 
-The cases go through heartbeat.send and _RateSnapshot. The HTTP transport and the torrent
+The cases go through heartbeat.send and RateSnapshot. The HTTP transport and the torrent
 handles are stubs. What a mistake in this file costs: the board dropping a node that is
 still seeding, or one bad handle hiding the rates of every other torrent.
 """
@@ -15,7 +15,7 @@ import json
 import unittest
 from unittest import mock
 
-from pirateface.fleet import heartbeat, runner
+from pirateface.fleet import heartbeat, rates
 from pirateface.fleet.store import HeldFile
 
 
@@ -113,12 +113,12 @@ class SnapshotSurvivesTests(unittest.TestCase):
     def test_one_unreadable_handle_leaves_the_other_in_the_snapshot(self):
         good = "a" * 40
         bad = "b" * 40
-        snap = runner._RateSnapshot({good: _Good(), bad: _Short()})
-        with mock.patch.object(runner, "_file_index", return_value=0):
-            rates, progress, download_bps, pending = snap([_entry(good, "good.bin"), _entry(bad, "bad.bin")])
-        self.assertEqual(rates[(good, "good.bin")], (1000, 0))
+        snap = rates.RateSnapshot({good: _Good(), bad: _Short()})
+        with mock.patch.object(rates, "_file_index", return_value=0):
+            file_rates, progress, download_bps, pending = snap([_entry(good, "good.bin"), _entry(bad, "bad.bin")])
+        self.assertEqual(file_rates[(good, "good.bin")], (1000, 0))
         self.assertEqual(progress[(good, "good.bin")], 1.0)
-        self.assertNotIn((bad, "bad.bin"), rates)
+        self.assertNotIn((bad, "bad.bin"), file_rates)
         self.assertEqual(download_bps, 400)
         self.assertEqual(pending, [])
 

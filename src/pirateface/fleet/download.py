@@ -13,7 +13,7 @@ from pirateface.client import alerts, api
 from pirateface.client.files import Unsafe, _file_index, files_in
 from pirateface.client.torrent.helpers import _pieces_for, _wait_until
 from pirateface.client.torrent.session import _get_session
-from pirateface.fleet import store
+from pirateface.fleet import resume, store
 from pirateface.magnet import _CHECKING, _wait_download
 
 _V1 = re.compile(r"[0-9a-f]{40}")
@@ -98,6 +98,8 @@ def _open_handle(model, fleet_dir, handles):
     atp = _torrent_params(model)
     atp.save_path = str(store.torrent_dir(fleet_dir, model.infohash))
     atp.flags |= lt.torrent_flags.default_dont_download
+    if atp.ti is not None:
+        resume.expect(fleet_dir, model.infohash, atp.ti)
     h = _get_session().add_torrent(atp)
     handles[model.infohash] = h
     return h, True
@@ -195,18 +197,21 @@ def fetch_model(model, files, fleet_dir, handles):
     pairs = _match_plan_files(model, files, ti)
     indices, total = _prioritise(model, h, ti, pairs)
     try:
-        _wait_download(
-            h,
-            ti,
-            indices,
-            total,
-            min_rate_bps=MIN_RATE_BPS,
-            min_rate_window=MIN_RATE_WINDOW,
-            deadline_seconds=DEADLINE_SECONDS,
-        )
-    except (RuntimeError, TimeoutError) as e:
-        # A stall or an error mid-download: whatever is already whole stays on disk and is recorded, so
-        # the next attempt re-checks it instead of starting over.
-        raise _stall_error(model, fleet_dir, h, ti, pairs, e) from e
-    alerts.flush_to_disk(h)
+        try:
+            _wait_download(
+                h,
+                ti,
+                indices,
+                total,
+                min_rate_bps=MIN_RATE_BPS,
+                min_rate_window=MIN_RATE_WINDOW,
+                deadline_seconds=DEADLINE_SECONDS,
+            )
+        except (RuntimeError, TimeoutError) as e:
+            # A stall or an error mid-download: whatever is already whole stays on disk and is recorded, so
+            # the next attempt re-checks it instead of starting over.
+            raise _stall_error(model, fleet_dir, h, ti, pairs, e) from e
+        alerts.flush_to_disk(h)
+    finally:  # also after a failure: a file that is whole now must not change unseen before the next fetch
+        resume.expect_fetched(fleet_dir, model.infohash, ti)
     return ti.name(), tuple(file for file, _ in pairs)

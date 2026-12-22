@@ -5,8 +5,10 @@ keeps every file it holds and deletes nothing when a fetch fails."""
 
 import contextlib
 import dataclasses
+import os
 import random
 import re
+import signal
 import sys
 import threading
 import time
@@ -23,6 +25,7 @@ from pirateface.fleet import apply, heartbeat, plan
 from pirateface.fleet.download import FetchError, _torrent_params, fetch_model
 from pirateface.fleet.node import node_id
 from pirateface.fleet.rates import RateSnapshot
+from pirateface.fleet.resume import attach_resume, expect, prune_resume, save_resume
 from pirateface.fleet.stats import reporting
 from pirateface.fleet.store import (
     STAGE,
@@ -100,7 +103,11 @@ def _run_locked(args, fleet_dir):
     node = node_id(fleet_dir)
     name = getattr(args, "name", None)
     handles = {}
-    with reporting(args.stats_dir, fleet_dir, handles) as stats, _builder(args, fleet_dir, held, handles) as builder:
+    with (
+        reporting(args.stats_dir, fleet_dir, handles) as stats,
+        _saving_resume_data(fleet_dir, held, handles),
+        _builder(args, fleet_dir, held, handles) as builder,
+    ):
         try:
             if args.budget or args.unrecorded:  # a budget of 0 has no space for them to take
                 _handle_unrecorded(fleet_dir, held, args.unrecorded or "ask", builder and builder.keeper.lane)
@@ -109,7 +116,32 @@ def _run_locked(args, fleet_dir):
         _seed(args, fleet_dir, held, handles, stats, node, name, builder)
 
 
+@contextlib.contextmanager
+def _saving_resume_data(fleet_dir, held, handles):
+    """Save resume data on every way out, SIGTERM included. Outside _builder, so a slow save never keeps a lease: that
+    goes back first, and a save that is killed only means the next start checks those files."""
+    stopping = []
+
+    def stop(signum, _frame):
+        stopping.append(signum)
+        if len(stopping) == 1:  # a repeat must not cut the save short
+            raise KeyboardInterrupt  # the way out that Ctrl-C takes
+
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        stopping.append(None)
+        try:
+            save_resume(fleet_dir, held, handles)
+        finally:
+            signal.signal(signal.SIGTERM, before)
+            if any(stopping):  # end as a stopped process does: a normal exit waits for downloads that may be stuck
+                os.kill(os.getpid(), signal.SIGTERM)
+
+
 def _seed(args, fleet_dir, held, handles, stats, node, name, builder):
+    prune_resume(fleet_dir, held)
     _resume_held(fleet_dir, held, handles)
     plan_box = {}
     live = RateSnapshot(handles, plan_box)
@@ -190,6 +222,7 @@ def _apply(budget_bytes, current, fleet_dir, held, handles, stats=None, reserve=
         stats.begin_plan(len(decision.skipped))
     for entry in decision.evictions:
         _evict(entry, fleet_dir, held, handles)
+    prune_resume(fleet_dir, held)
     for job in decision.jobs:
         if stats:
             stats.phase("fetching")
@@ -273,15 +306,19 @@ def _handle_unrecorded(fleet_dir, held, mode, lane=None):
 
 
 def _resume_held(fleet_dir, held, handles):
-    """After a restart: add every held torrent back to the session so its files seed again. libtorrent checks
-    them in the background, outside any stall timer, and _demote_unverified acts on the result. A torrent the
-    site serves no .torrent for is added by magnet without waiting: once a peer sends its metadata, libtorrent
-    checks the files on disk and seeds what verifies."""
+    """After a restart: add every held torrent back to the session so its files seed again.
+
+    A clean stop leaves resume data beside the manifest. When every file that data names still has the same
+    size and modification time, the torrent is re-added from it and libtorrent does not read the files again.
+    Anything else is checked in the background, outside any stall timer, and _demote_unverified acts on the
+    result. A torrent the site serves no .torrent for is added by magnet without waiting: once a peer sends
+    its metadata, libtorrent checks the files on disk and seeds what verifies.
+    """
     repos = {}
     for entry in held.entries:
         if not entry.partial and entry.infohash not in handles and on_disk(fleet_dir, entry):
             repos.setdefault(entry.infohash, entry.repo_id)
-    added = 0
+    added = trusted = 0
     for infohash, repo_id in repos.items():
         try:
             atp = _torrent_params(
@@ -299,10 +336,25 @@ def _resume_held(fleet_dir, held, handles):
                 continue
         atp.save_path = str(torrent_dir(fleet_dir, infohash))
         atp.flags |= lt.torrent_flags.default_dont_download
+        # Resume data is folded in only after the .torrent is known, so its files can be matched first.
+        # The returned params are read_resume_data's object, so its hash trees are added with the piece lists.
+        resumed = attach_resume(atp, fleet_dir, infohash) if ti is not None else None
+        if resumed is not None:
+            atp = resumed
+            trusted += 1
+        elif ti is not None:
+            expect(fleet_dir, infohash, ti)  # before the check reads the files
         h = _get_session().add_torrent(atp)
         handles[infohash] = h
         added += 1
-    if added:
+    if added and trusted == added:
+        print(f"[pirateface] smart-seed: re-added {added} held torrents from saved resume data")
+    elif added and trusted:
+        print(
+            f"[pirateface] smart-seed: re-added {added} held torrents; "
+            f"{trusted} from saved resume data, {added - trusted} being checked"
+        )
+    elif added:
         print(f"[pirateface] smart-seed: re-added {added} held torrents; libtorrent is checking their files")
 
 

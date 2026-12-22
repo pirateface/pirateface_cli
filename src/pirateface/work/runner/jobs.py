@@ -6,8 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pirateface import ui
-from pirateface._internal.regex import WEIGHT
-from pirateface._internal.skip import is_skipped_path, kept_files
+from pirateface._internal.skip import kept_files
 from pirateface.client import api
 from pirateface.config import API, TORRENT_OVERSIZE_MESSAGE, flag
 from pirateface.seed import hybrid, proofs, user
@@ -211,17 +210,10 @@ def _process_job(
     keep=None,
 ):
     run = _JobRun(key, trackers, name, max_download_rate, connections, threads, post, keep, control.current.get())
-    hidden = [f["path"] for f in job["files"] if is_skipped_path(f["path"]) and WEIGHT.search(f["path"])]
     job, total = _prepare_job(run, job, max_bytes)
     try:
         if not job["files"]:
             raise WorkError(f"{job['repoId']}: every leased file is excluded from the torrent; nothing to build")
-        if hidden:
-            # The site refuses a submission without these files, however small they are.
-            raise WorkError(
-                f"{job['repoId']}: the site requires {len(hidden)} weight file(s) that are left out of the torrent, "
-                f"such as {hidden[0]}"
-            )
         if fresh:
             state.save(job, run.name)
         _ensure_public_repo(run, job)

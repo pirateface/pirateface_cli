@@ -26,6 +26,7 @@ ATTEMPTS = 3
 # Waiting is the whole answer for these: the same set client/api.py treats as "an outage, not an answer".
 WAIT_FOR = {408, 425, 429, 503}
 MAX_WAIT = 300.0
+PUBLIC_CHECK_WAIT = 30.0  # the longest pause before asking again whether a repo is public: the job is leased meanwhile
 TIMEOUT = 60
 CDN_TIMEOUT = 5
 CONNECTIONS = 4
@@ -64,7 +65,8 @@ def _check_public(repo, revision):
 
 
 def ensure_public_repo(repo, revision):
-    """_check_public(), tried up to ATTEMPTS times when the failure is temporary."""
+    """_check_public(), tried up to ATTEMPTS times when the failure is temporary. A Retry-After longer than
+    PUBLIC_CHECK_WAIT is not waited out: the failure is raised at once."""
     deadline = time.monotonic() + ATTEMPTS * TIMEOUT  # nothing renews the lease during this check
     for attempt in range(ATTEMPTS):
         try:
@@ -72,8 +74,10 @@ def ensure_public_repo(repo, revision):
         except WorkUnreachable as e:
             delay = _wait(e.__cause__, attempt)
             refused = e.status and not retryable_status(e.status)
-            if refused or attempt == ATTEMPTS - 1 or time.monotonic() + delay > deadline:
+            late = delay > PUBLIC_CHECK_WAIT or time.monotonic() + delay > deadline
+            if refused or late or attempt == ATTEMPTS - 1:
                 raise
+            print(f"    {e}. Checking again in {delay:g} s.")
         time.sleep(delay)
 
 
@@ -209,7 +213,8 @@ def _discover(url, headers, path, offset, expected_size, pause):
     direct = _direct(url, resp, headers)
     if direct[0] != url:
         # The wait for Hugging Face needed TIMEOUT; this body is a CDN read and gets the CDN stall timeout.
-        resp.fp.raw._sock.settimeout(CDN_TIMEOUT)
+        with contextlib.suppress(AttributeError):  # a private attribute: without it a stall only waits longer
+            resp.fp.raw._sock.settimeout(CDN_TIMEOUT)
     return direct, length, resp
 
 

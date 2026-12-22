@@ -176,6 +176,19 @@ class SeedWhatIsBuilt(unittest.TestCase):
         self.assertEqual(self.held(), self.expected())
         self.assertEqual(json.loads((self.fleet / "state.json").read_text())["entries"][0]["repo_id"], "org/model")
 
+    def test_a_start_without_build_moves_in_a_submitted_model_only_when_it_is_listed(self):
+        with patch.object(keep.Keeper, "_move_in", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.work()
+        listed = {"infohash": str(lt.torrent_info(self.submitted[0]).info_hashes().v1), "status": "approved"}
+        for record, held in ((None, {}), (listed, self.expected())):
+            with patch.object(keep.api, "torrent_status", return_value=record):
+                self.smart_seed(Plan(MIB, 0, (), ()), build=False)  # with --unrecorded delete
+            self.assertEqual(len(list(self.fleet.rglob("a"))), 1)
+            saved = store.Store(self.fleet)
+            saved.load()
+            self.assertEqual({(e.repo_id, e.path) for e in saved.entries}, set(held))
+        self.assertEqual(self.held(), self.expected())
+
     def test_smart_seed_builds_with_build_and_never_removes_it_without(self):
         nothing = Plan(MIB, 0, (), ())
         self.smart_seed(nothing, build=False)
@@ -213,6 +226,18 @@ class SeedWhatIsBuilt(unittest.TestCase):
         self.assertEqual(len(self.submitted), 2)
         self.assertEqual(self.held(), before)
         self.assertEqual(len(list(self.fleet.rglob("*.torrent"))), 1)
+
+    def test_budget_zero_drops_a_deleted_file_while_it_does_not_build(self):
+        self.smart_seed(Plan(MIB, 0, (), ()))
+        args = SimpleNamespace(budget=0, dir=str(self.fleet), build=True, max_size=None, max_down=None, max_up=None)
+        args.stats_dir, args.unrecorded, args.name = None, None, None
+        turns = iter([next(self.fleet.rglob("a")).unlink])
+        with (
+            patch.object(builder.Builder, "wait", lambda *_: next(turns, Mock(side_effect=KeyboardInterrupt))()),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            fleet.run(args)
+        self.assertNotIn(("org/model", "a"), self.held())
 
     def test_budget_zero_needs_build(self):
         for command in ("seed", "smart-seed"):

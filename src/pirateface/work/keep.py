@@ -223,7 +223,7 @@ class Keeper:
                 f"stop pf work and delete {store.torrent_dir(self.fleet_dir, infohash)}"
             )
 
-    def finish(self):
+    def finish(self, seed=True):
         """Move submitted files in and seed them. Every step can be repeated, so this also completes a move that
         failed or was killed."""
         if not (torrent := self._submitted()):
@@ -235,7 +235,8 @@ class Keeper:
         except Exception as e:  # the job is submitted: nothing here may turn it into a failed one
             print(f"    Could not move in a submitted model: {e}. Trying again later.", file=sys.stderr)
         with contextlib.suppress(Exception):
-            _resume_held(self.fleet_dir, self.held, self.handles)
+            if seed:
+                _resume_held(self.fleet_dir, self.held, self.handles)
 
     def _move_in(self, torrent, infohash):
         """Move the staged files into the torrent's folder one by one and record them. What else is there stays."""
@@ -274,6 +275,20 @@ class Keeper:
         ]
         self.held.save()
         ui.aligned([("kept", f"{repo_id} in {folder}")])
+
+
+def finish_listed(fleet_dir):
+    """For a start without --build: move in the submitted models that the site lists. It then seeds them like any held
+    file. Alone in the directory only: another process may be building there, or have the manifest in memory."""
+    for torrent in sorted(fleet_dir.glob(f"{STAGE}/*/files/*.torrent")):
+        record = api.torrent_status(torrent.stem) or {}
+        if record.get("infohash") != torrent.stem or record.get("status") != "approved":
+            continue
+        with contextlib.suppress(OSError, store.DirectoryBusy, store.StoreError), store.lock(fleet_dir, exclusive=True):
+            held = store.Store(fleet_dir)
+            held.load()
+            name = torrent.parts[-3].removeprefix("work").removeprefix("-") or None
+            Keeper(fleet_dir, held, 0, name).finish(seed=False)
 
 
 @contextlib.contextmanager

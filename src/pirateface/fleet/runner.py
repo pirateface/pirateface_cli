@@ -71,6 +71,10 @@ def run(args):
         fleet_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
+    if not args.build and any(fleet_dir.glob(f"{STAGE}/*/files/*.torrent")):
+        from pirateface.work import keep  # imports this module
+
+        keep.finish_listed(fleet_dir)
     try:
         with lock(fleet_dir, exclusive=args.build):
             _run_locked(args, fleet_dir)
@@ -123,6 +127,8 @@ def _seed(args, fleet_dir, held, handles, stats, node, name, builder):
         if stats:
             stats.phase("waiting")
         while True:  # no plan is asked for, so none can fetch or evict anything
+            with contextlib.suppress(OSError):
+                builder.keeper.room()  # drops what is gone or damaged: a node that takes no jobs checks nothing else
             builder.wait(POLL_SECONDS)
     try:
         current = plan.fetch(args.budget, held.held_roots(), node, name)
@@ -238,7 +244,8 @@ def _handle_unrecorded(fleet_dir, held, mode, lane=None):
     )
     for key, (count, size) in sorted(groups.items()):
         print(f"[pirateface] smart-seed:   {key}: {count} files, {ui.gb(size)}")
-    if mode == "ask":
+    left = {path.parts[-3] for path in fleet_dir.glob(f"{STAGE}/*/files/*.torrent")}
+    if mode == "ask" and not left:
         if not sys.stdin.isatty():
             print(
                 "[pirateface] smart-seed: kept them (no terminal to ask on); "
@@ -256,7 +263,7 @@ def _handle_unrecorded(fleet_dir, held, mode, lane=None):
             )
             return
         mode = "keep" if answer.strip().lower() in ("n", "no") else "delete"
-    if mode == "delete" and (left := {path.parts[-3] for path in fleet_dir.glob(f"{STAGE}/*/files/*.torrent")}):
+    if mode != "keep" and left:
         for folder in sorted(left):
             worker = folder.removeprefix("work").removeprefix("-")
             command = f"pf seed --build --name {worker}" if worker else "pf work --seed"

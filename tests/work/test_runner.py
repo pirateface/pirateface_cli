@@ -25,9 +25,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from pirateface._internal.skip import SKIP
-from pirateface.seed import user
+from pirateface.seed import hybrid, user
 from pirateface.work import checkpoint, hf_file, runner, state
-from pirateface.work.errors import WorkError
+from pirateface.work.errors import WorkError, WorkUnreachable
 from pirateface.work.runner import jobs
 
 HELD = "6ad1f0c4-0c1e-4f8a-9a56-77f9a1c0b7d2"
@@ -170,6 +170,32 @@ class Loop(unittest.TestCase):
                 with self.subTest(rule=rule, names=names, threads=threads, built=built):
                     self.args.hashing_threads = threads
                     self.assertEqual(self.resume({**rule, **built}, names), resumes)
+
+    def test_files_finished_after_a_gap_are_dropped_with_a_job_that_lacks_a_file_and_kept_otherwise(self):
+        files = [{"path": "x.gguf", "size": 1}, {"path": "y.gguf", "size": 1}]
+        job = {"leaseId": OTHER, "repoId": "a/b", "revision": "c" * 40, "files": files}
+        after_gap = [{**files[1], "sha256": "0" * 64, "hashes": ["", "", ""]}]
+        for rule, names, kept in (
+            ({}, ["x.gguf", "y.gguf", "id_ed25519"], False),
+            ({}, ["x.gguf", "y.gguf"], True),
+            ({"rule": SKIP.pattern}, ["x.gguf", "y.gguf", "id_ed25519"], True),
+        ):
+            with self.subTest(rule=rule, names=names):
+                self.state_file.write_text(json.dumps({"leaseId": OTHER, "job": job, **rule}))
+                checkpoint.save_files(job, hybrid.piece_length(2), False, after_gap, "t")
+                self.assertIn("later", json.loads(checkpoint.files_path("t").read_text()))
+                script = Script((200, {"ok": True}), (200, {"released": True}), (204, None))
+                with (
+                    patch.dict(os.environ, {"PF_NO_BLOCK_PROOFS": "1"}),
+                    patch.object(hf_file, "ensure_public_repo", return_value=names),
+                    patch.object(jobs, "_build_and_submit", side_effect=WorkUnreachable("stop")) as build,
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                    contextlib.suppress(StopLoop),
+                ):
+                    runner.run(self.args, post=script, sleep=Sleeps(1), trackers_of=lambda key: [])
+                self.assertEqual(checkpoint.files_path("t").exists(), kept)
+                self.assertEqual([call.args[3] for call in build.call_args_list], [(after_gap, None)] if kept else [])
 
     def test_a_failed_poll_doubles_the_pause_and_a_site_answer_resets_it(self):
         """30, then 60, then the answer to an empty queue resets it so the next failure starts at 30 again."""

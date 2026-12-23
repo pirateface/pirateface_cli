@@ -131,9 +131,10 @@ def run(args):
             "--upgrade": args.upgrade,
             "--dual-seed": args.dual_seed,
             "--update-trackers": args.update_trackers,
+            "--dry-run": args.dry_run,  # a preview must not build and submit
         }
         if chosen := " and ".join(flag for flag, given in modes.items() if given):
-            sys.exit(f"error: {chosen} can't be combined with --budget or --build; run it as its own command")
+            sys.exit(f"error: {chosen} can't be combined with --budget or --build")
         args.cmd = "smart-seed"
         from pirateface.cli import smart_seed
 

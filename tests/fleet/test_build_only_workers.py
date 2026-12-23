@@ -216,8 +216,9 @@ class BuildOnlyWorkers(unittest.TestCase):
                     self.assertIn("it broke", end)
                     self.assertNotIn("lock the name", end)
 
-    def test_another_seed_mode_is_refused_and_named(self):
+    def test_another_seed_mode_or_a_dry_run_is_refused_and_named(self):
         modes = ("--hf-cache", "--from-cache", "--update-per-file", "--upgrade", "--dual-seed", "--update-trackers")
+        modes += ("--dry-run",)  # someone who asks for a preview must not publish a model
         for mode in (*((mode,) for mode in modes), ("--comfyui", "models")):
             for start in (BUILD, ("seed", "--budget", "1G")):
                 with self.subTest(start=start, mode=mode):

@@ -32,6 +32,11 @@ def register(sub):
     )
     model.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
     model.add_argument(
+        "--include-key-files",
+        action="store_true",
+        help="also pack files whose names suggest private keys or passwords, such as id_ed25519 or .p12",
+    )
+    model.add_argument(
         "--accept-terms",
         metavar="TERMS_ID",
         help="accept the listing's license terms (from the site's 403 error message) before the swarm for this repo",

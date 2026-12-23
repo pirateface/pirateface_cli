@@ -62,6 +62,7 @@ pf seed --budget 200G       # download and seed the most-needed model files, in 
 pf seed --build             # only build queued models and submit them; run it again to add a worker
 pf seed --budget 200G --build  # also build queued models, submit them under your account, and seed them
 pf submit --repo org/model FOLDER  # package and submit a folder (--dry-run to preview; still writes the output folder)
+                                   # stops if a file may hold a private key (--include-key-files packs it)
 pf work                    # build torrents for queued model requests, streamed from Hugging Face
 pf work --seed --budget 500G  # also keep what it builds and seed it, within a disk budget
 pf work --hashing-threads 3  # stream and hash up to three files of the same model at once

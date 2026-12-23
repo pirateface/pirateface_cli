@@ -299,7 +299,7 @@ def seed_listed(repo, src, key, per_file=False, accept_terms=None):
         seed_model(data, save_dir, v1, label=repo)
 
 
-def seed(repo, folder=None, revision=None, per_file=False, threads=1, accept_terms=None):
+def seed(repo, folder=None, revision=None, per_file=False, threads=1, accept_terms=None, key_files=False):
     if not REPO_STRICT.fullmatch(repo):
         raise SeedError("the repo must look like author/model")
     if revision and not COMMIT_ANY.fullmatch(revision):
@@ -321,7 +321,9 @@ def seed(repo, folder=None, revision=None, per_file=False, threads=1, accept_ter
             src = local_copy(repo, revision, download=True)
         else:
             src = Path(folder)
-        submit_new(repo, src, revision or (None if folder else src.name), key, per_file=per_file, threads=threads)
+        # Files from the Hugging Face cache are public already; a folder may hold the user's own keys.
+        options = {"per_file": per_file, "threads": threads, "key_files": key_files or not folder}
+        submit_new(repo, src, revision or (None if folder else src.name), key, **options)
     else:
         src = Path(folder) if folder else local_copy(repo, answer.entry.get("revision"), download=False)
         seed_listed(repo, src, key, per_file, accept_terms)
@@ -436,6 +438,7 @@ def run(args):
                 args.per_file,
                 hashing_threads(args.hashing_threads),
                 args.accept_terms,
+                args.include_key_files,
             )
         else:
             raise SeedError(

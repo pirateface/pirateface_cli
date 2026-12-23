@@ -88,9 +88,11 @@ def submit_new(
     command="pf seed",
     per_file=False,
     threads=1,
+    key_files=True,
 ):
     """Package src, check it against Hugging Face (unless direct), confirm the terms, start seeding, then submit.
-    A dry run stops before the torrent client and the POST, and prints what it would send."""
+    A dry run stops before the torrent client and the POST, and prints what it would send. key_files: as for
+    build_torrent()."""
     check_client_version()
     if not direct:
         # Refuse a gated or private repo before any hashing, client add or POST: the whole flow is a
@@ -113,7 +115,7 @@ def submit_new(
     trackers = _submission_trackers(key)
 
     with proofs.sidecar() as blocks:
-        paths, sums, data, v1, v2 = build_torrent(src, save_dir, name, trackers, blocks, threads)
+        paths, sums, data, v1, v2 = build_torrent(src, save_dir, name, trackers, blocks, threads, key_files)
         torrent_path = out / f"{name}.torrent"
         write_bytes(torrent_path, data)
 
@@ -183,4 +185,5 @@ def submit(args):
         dry_run=args.dry_run,
         command="pf submit",
         threads=threads,
+        key_files=args.include_key_files,
     )

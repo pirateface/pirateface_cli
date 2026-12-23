@@ -7,6 +7,9 @@ import re
 
 SKIP = re.compile(r"(^|/)(\.|__pycache__/|id_rsa)|\.(pem|key|incomplete|lock|part)$")
 
+# Names that often hold a private key or passwords. This never changes what a torrent lists: pf only stops and asks.
+KEY_FILES = re.compile(r"(^|/)id_(rsa|dsa|ecdsa|ed25519)|\.(pem|key|ppk|p12|pfx|kdbx)$", re.IGNORECASE)
+
 
 def is_skipped_path(rel):
     """True when rel (a POSIX path relative to the folder root) is left out of the torrent: hidden paths,

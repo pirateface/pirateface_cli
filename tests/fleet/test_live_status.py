@@ -172,7 +172,7 @@ class OnATerminal(unittest.TestCase):
 class WithoutATerminal(unittest.TestCase):
     def test_one_plain_line_for_each_interval(self):
         seeder = Seeder(self, setup="from pirateface.fleet import live; live.PLAIN_SECONDS = 3")
-        final = r"\[pirateface\] smart-seed: seeding 2 files, 6\.0 MB, from 1 model \| running .+ \| up 0 B/s, nobody is downloading from you right now \| 0 B sent \| 0 peers connected \| down 0 B/s \| all downloads done, next check for new files in \d\d min\n"
+        final = r"\[pirateface\] smart-seed: seeding 2 files, 6\.0 MB, from 1 model \| running .+ \| up 0 B/s, nobody is downloading from you right now \| 0 B sent \| 0 peers connected \| down 0 B/s \| all downloads done, next check for new files in \d\d min"
         timer = threading.Timer(50, seeder.pf.kill)
         timer.start()
         self.addCleanup(timer.cancel)

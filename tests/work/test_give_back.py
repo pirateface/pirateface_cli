@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 import pathlib
 import tempfile
@@ -86,6 +87,12 @@ class GiveBack(unittest.TestCase):
     def test_new_saved_progress_starts_the_count_again(self):
         self.assertEqual(self.rounds(0, 0, 10, 10, 20, 20, 20)[2], [])
         self.assertEqual(self.released, [])
+
+    def test_files_saved_after_a_gap_are_progress(self):
+        checkpoint.save_files(JOB, 16384, True, [], "t")
+        saved = json.loads(checkpoint.files_path("t").read_text())
+        checkpoint.files_path("t").write_text(json.dumps({**saved, "files": [{"size": 5}], "later": [{"size": 7}]}))
+        self.assertEqual(checkpoint.saved_bytes("t"), 12)
 
     def test_an_outage_of_the_site_neither_counts_nor_resets(self):
         self.assertEqual(self.rounds(0, 0, WorkUnreachable("the site is down"), 0)[2], [4])

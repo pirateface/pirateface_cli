@@ -317,6 +317,7 @@ class Limits(HuggingFace):
         for data, names in (({"siblings": siblings}, ["a.bin", "id_ed25519"]), ({}, []), ({"siblings": None}, [])):
             with self.subTest(data=data), mock.patch.object(hf_file, "request_json", return_value=(200, data)):
                 self.assertEqual(hf_file.ensure_public_repo("org/model", "main"), names)
+
     def test_a_public_check_tells_a_repo_that_is_gone_from_a_source_that_is_down(self):
         for answer, down in (((404, {}), False), ((503, {}), True), ("drops", True)):
             with self.subTest(answer=answer), contextlib.redirect_stdout(io.StringIO()):

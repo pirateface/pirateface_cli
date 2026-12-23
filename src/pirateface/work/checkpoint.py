@@ -142,7 +142,8 @@ def saved_bytes(name=None):
     """How many bytes of the job the saved progress covers."""
     try:
         saved = json.loads(files_path(name).read_text())
-        return sum(f["size"] for f in saved["files"]) + (saved.get("partial") or {"offset": 0})["offset"]
+        files = saved["files"] + saved.get("later", [])  # later: files finished after a gap
+        return sum(f["size"] for f in files) + (saved.get("partial") or {"offset": 0})["offset"]
     except (OSError, KeyError, TypeError, ValueError):
         return 0
 

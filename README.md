@@ -59,6 +59,7 @@ pf seed --budget 200G       # download and seed the most-needed model files, in 
                             # (pf smart-seed --budget 200G is the same command)
                             # a saved account key is announced on its own tracker; seeding points count that
                             # (--client qbittorrent runs the torrents in qBittorrent, which keeps seeding after pf stops)
+pf seed --build             # only build queued models and submit them; run it again to add a worker
 pf seed --budget 200G --build  # also build queued models, submit them under your account, and seed them
 pf submit --repo org/model FOLDER  # package and submit a folder (--dry-run to preview; still writes the output folder)
 pf work                    # build torrents for queued model requests, streamed from Hugging Face
@@ -130,8 +131,10 @@ With `--once`, errors that normally trigger `retrying` end the run as `failed`. 
 - Kept models take at most a quarter of `--budget`. Models that fit in what is left come first. When none is queued, or there is no room, it builds and submits bigger ones without keeping them: their files are never written to disk.
 - Nothing that was downloaded is deleted to make room for a build. New downloads leave the rest of the share free, until no model was kept for two hours.
 - A build is never interrupted for a plan check, so new downloads wait until it is finished. Seeding goes on. `--max-size GiB` limits how big a model it takes (default: the server's 500 GiB cap, 0 for any size).
-- `pf seed --budget 0 --build` only builds and submits: it downloads nothing, keeps nothing it builds, and goes on seeding the files already in the directory.
-- To run more build-only workers on the same computer, start each with its own name: `pf seed --budget 0 --build --name b`. When the default directory is in use, the worker takes its own small folder beside it, `fleet-b`, and uses that from then on. The same name cannot run twice.
+- `pf seed --build` without a budget only builds and submits: it downloads nothing, keeps nothing it builds, and goes on seeding the files already in the directory. `--budget 0 --build` is the same.
+- To add a build-only worker on the same computer, run `pf seed --build` again. When the default directory is in use, the worker takes the first free name from `builder-2` up, with its own small folder beside the default one, such as `fleet-builder-2`. After a restart, it continues the job that a killed worker left under that name.
+- `--name b` picks the name yourself. The folder is then `fleet-b`, and the same name cannot run twice.
+- Start a node with a budget before the build-only workers: the first one to start takes the default directory.
 - A second node with a budget needs its own `--dir PATH`, because it uses that much more disk space.
 - `--hashing-threads N` (or `PF_HASHING_THREADS`) and `--connections N` apply to these builds. The defaults are one file at a time and 4 HTTP connections per file. Connections can be 1 to 8. A single large file still uses one hashing thread.
 - Without `--build` nothing is built, and models built earlier stay and are seeded.

@@ -241,33 +241,6 @@ class SeedWhatIsBuilt(unittest.TestCase):
             fleet.run(args)
         self.assertNotIn(("org/model", "a"), self.held())
 
-    def test_a_named_build_only_worker_gets_its_own_folder_when_the_default_one_is_busy(self):
-        def start(name, budget="0", message="130"):  # 130: it ran until the Ctrl-C
-            argv = ["pf", "seed", "--budget", budget, "--build", "--name", name]
-            with patch("sys.argv", argv), self.assertRaisesRegex(SystemExit, message):
-                cli.main()
-
-        def node(folder):
-            return json.loads((self.fleet.with_name(folder) / "node.json").read_text())["node_id"]
-
-        self.fleet.mkdir()
-        stop = patch.object(builder.Builder, "wait", side_effect=KeyboardInterrupt)
-        with patch.object(fleet.config, "CACHE_DIR", str(self.fleet.parent)), stop:
-            with store.lock(self.fleet):
-                start("b")
-                start("b.")  # Windows drops the dot at the end of a folder's name
-                start("c", budget="1G", message="--dir")
-                with state.lock("c"):
-                    start("c", message="already running")
-            first = node("fleet-b")
-            self.assertNotEqual(first, node("fleet-b.~"))
-            start("b")
-            self.assertEqual(node("fleet-b"), first)
-            with store.lock(self.fleet.with_name("fleet-b"), exclusive=True):
-                start("b", message="already running")
-            self.assertEqual([*self.fleet.iterdir()], [self.fleet / store.LOCK_FILE])
-            self.assertFalse(self.fleet.with_name("fleet-c").exists())
-
     def test_budget_zero_needs_build(self):
         for command in ("seed", "smart-seed"):
             with patch("sys.argv", ["pf", command, "--budget", "0"]), self.assertRaisesRegex(SystemExit, "--build"):

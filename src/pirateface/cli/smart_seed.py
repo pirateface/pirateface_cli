@@ -14,15 +14,12 @@ _SMART_SEED_DESCRIPTION = (
 )
 
 
-def _add_smart_seed_options(fl, budget_required=True):
-    """The --budget/--dir/--max-down/--max-up options: required on pf smart-seed, optional (and activating) on pf seed."""
+def _add_smart_seed_options(fl):
+    """The Smart Seeding options of pf smart-seed and pf seed. On pf seed, --budget or --build activates it."""
     budget_help = "disk space to pledge: a size like 200G or 1.5T (binary units), or a whole number of bytes. "
-    budget_help += "0 needs --build: models are built and submitted, and nothing is downloaded or kept"
-    if not budget_required:
-        budget_help += " (activates Smart Seeding)"
+    budget_help += "Required, except with --build"
     fl.add_argument(
         "--budget",
-        required=budget_required,
         default=None,
         type=_budget_or_zero,
         metavar="SIZE",
@@ -33,7 +30,8 @@ def _add_smart_seed_options(fl, budget_required=True):
         action="store_true",
         help="also build queued models from Hugging Face, submit them under your account and seed them; needs your "
         "Pirate Face key. They take at most a quarter of --budget and are never removed automatically. A model that "
-        "does not fit is still built and submitted, but not kept",
+        "does not fit is still built and submitted, but not kept. Without --budget (or with 0) it only builds and "
+        "submits, and keeps nothing on disk; run it again to start another worker beside it",
     )
     fl.add_argument(
         "--max-size",
@@ -119,6 +117,10 @@ def run(args):
         sys.exit("error: --connections requires --build")
     if getattr(args, "hashing_threads", None) is not None and not args.build:
         sys.exit("error: --hashing-threads requires --build when a budget is set")
+    if args.budget is None:
+        if not args.build:
+            sys.exit("error: --budget SIZE is required, for example --budget 200G; only --build works without it")
+        args.budget = 0
     if not args.budget and not args.build:
         sys.exit("error: --budget 0 needs --build; to download and seed, use a budget above zero bytes")
     if args.build and args.client == "qbittorrent":

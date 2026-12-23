@@ -15,6 +15,7 @@ def register(sub):
         "\n"
         "--budget SIZE activates Smart Seeding instead: the swarm downloads and seeds the most-needed model files,\n"
         "into a dedicated folder (the same command as pf smart-seed --budget SIZE).\n"
+        "--build alone builds queued models and submits them, and keeps nothing on disk.\n"
         "\n"
         "A bare infohash is seeded over the DHT only; a magnet also uses its own trackers and web seeds. The Pirate "
         "Face tracker only serves listed models, so it adds no peers and this does not count toward your contribution. "
@@ -114,21 +115,20 @@ def register(sub):
         "--update-trackers", action="store_true", help="add your seeding tracker to torrents already seeding"
     )
     smart_seed = s.add_argument_group("smart seeding", "pledge a disk budget; the swarm downloads and seeds")
-    _add_smart_seed_options(smart_seed, budget_required=False)
+    _add_smart_seed_options(smart_seed)
     s.add_argument("-y", "--yes", action="store_true", help="skip every prompt; only on the user's explicit OK")
 
 
 def run(args):
-    if args.budget is not None:
+    if args.budget is not None or args.build:
         if args.repo_id or args.folder:
-            sys.exit("error: --budget activates Smart Seeding; do not pass a model repo or folder")
+            sys.exit("error: --budget and --build activate Smart Seeding; do not pass a model repo or folder")
         args.cmd = "smart-seed"
         from pirateface.cli import smart_seed
 
         return smart_seed.run(args)
     if (
         args.dir is not None
-        or args.build
         or args.max_size is not None
         or args.max_down is not None
         or args.max_up is not None
@@ -138,8 +138,8 @@ def run(args):
         or args.client is not None
     ):
         sys.exit(
-            "error: --build, --client, --connections, --dir, --max-down, --max-size, --max-up, --stats-dir and "
-            "--unrecorded require --budget: pf seed --budget SIZE activates Smart Seeding"
+            "error: --client, --connections, --dir, --max-down, --max-size, --max-up, --stats-dir and "
+            "--unrecorded require --budget or --build: pf seed --budget SIZE activates Smart Seeding"
         )
     from pirateface.seed import command
 

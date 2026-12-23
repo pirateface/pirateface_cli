@@ -119,49 +119,58 @@ def run(args):
             f"error: --build needs your Pirate Face key: get it from {config.API}/settings, then set PIRATEFACE_KEY "
             f"or save it in {KEY_FILE}"
         )
-    shared, own = fleet_dir_of(args), _own_dir(args)
-    folders = [shared] if own is None else [own] if own.is_dir() else [shared, own]
-    for fleet_dir in folders:
+    if not args.budget:
+        print(
+            "[pirateface] smart-seed: build only: models are built and submitted, and nothing is kept on disk. "
+            "To also seed, use --budget SIZE"
+        )
+    from pirateface.work import state
+
+    shared = fleet_dir_of(args)
+    for name, fleet_dir in _places(args, shared):
+        args.name = name
+        args.name_locked = fleet_dir != shared  # from before the folder is made: the name may run in the default one
         try:
-            return _run_in(args, fleet_dir, own)
-        except DirectoryBusy:
+            with state.lock(args.name) if args.name_locked else contextlib.nullcontext():
+                return _run_in(args, fleet_dir)
+        except (DirectoryBusy, state.CheckpointLocked):
             continue
-    sys.exit(f"error: {_busy(args, fleet_dir, own)}")
+    sys.exit(f"error: {_busy(args, fleet_dir)}")
 
 
-def _own_dir(args):
-    """The folder a build-only worker uses when the default one is busy, and from then on: it keeps its node id there.
-    None when pf must not pick a folder: a budget could then use the disk twice."""
-    if args.budget or not args.build or args.dir or not args.name:
-        return None
-    # Windows drops a dot at the end, so "a." would get the folder of "a". No name contains a "~".
-    return fleet_dir_of(args).with_name(f"fleet-{args.name}{'~' if args.name.endswith('.') else ''}")
+def _places(args, shared):
+    """The (worker name, folder) pairs to try in order. Only a build-only worker without --dir has more than one: a
+    budget could use the disk twice. Its own folder keeps its node id, so a named worker stays there once it exists."""
+    if args.budget or not args.build or args.dir:
+        return [(getattr(args, "name", None), shared)]
+    from pirateface.work import state
+
+    def own(name):
+        # Windows drops a dot at the end, so "a." would get the folder of "a". No name contains a "~".
+        return name, shared.with_name(f"fleet-{name}{'~' if name.endswith('.') else ''}")
+
+    if args.name:
+        return [own(args.name)] if own(args.name)[1].is_dir() else [(args.name, shared), own(args.name)]
+    names = [f"builder-{n}" for n in range(2, 100)]
+    names.sort(key=lambda name: not state.lease_path(name).exists())  # a job that a killed worker left comes first
+    return [(None, shared), *map(own, names)]
 
 
-def _busy(args, fleet_dir, own):
-    if fleet_dir == own:
-        return f"a worker named {args.name} is already running on this computer; stop it or choose another --name"
+def _busy(args, fleet_dir):
+    if args.name_locked:
+        return f"a worker named {args.name} is already running on this computer; stop it, or leave out --name"
     if args.budget:
         fix = f'give this one its own folder, for example --dir "{fleet_dir.absolute()}2"'
         if args.build:
-            fix += ", or only build with --budget 0 --build and a new --name"
+            fix += ", or only build: pf seed --build"
     else:
-        fix = (
-            f"start this one with a new --name{' and without --dir' if args.dir else ''}, for example --name builder-2"
-        )
+        fix = "leave out --dir, so that this one gets its own folder"
     return f'"{fleet_dir}" is in use by another pf process. Stop that one, or {fix}'
 
 
-def _run_in(args, fleet_dir, own):
-    from pirateface.work import state
-
+def _run_in(args, fleet_dir):
     try:
-        if fleet_dir == own:
-            with state.lock(args.name):  # refused when this name runs already, maybe in the default folder
-                pass
         fleet_dir.mkdir(parents=True, exist_ok=True)
-    except state.CheckpointLocked as e:
-        raise DirectoryBusy from e
     except OSError as e:
         sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
     if not args.build and any(fleet_dir.glob(f"{STAGE}/*/files/*.torrent")):
@@ -170,7 +179,7 @@ def _run_in(args, fleet_dir, own):
         keep.finish_listed(fleet_dir)
     try:
         with lock(fleet_dir, exclusive=args.build):
-            if fleet_dir == own:
+            if args.name_locked:
                 print(f"[pirateface] smart-seed: worker {args.name} uses its own folder, {fleet_dir}")
             _run_locked(args, fleet_dir)
     except (Unusable, LoginRefused) as e:
@@ -216,10 +225,8 @@ def _seed(args, fleet_dir, held, client, stats, node, name, builder):
     heartbeat.send(args.budget, held.entries, live, node, name)  # the first beat, before the first plan
     heartbeat.start(args.budget, held, live, node, name)
     if not args.budget:
-        print(
-            "[pirateface] smart-seed: --budget 0: nothing is downloaded, and the models built here are not kept. "
-            f"Files already in {fleet_dir} stay and are seeded: {len(held.entries)}"
-        )
+        if held.entries:
+            print(f"[pirateface] smart-seed: files already in {fleet_dir} stay and are seeded: {len(held.entries)}")
         if stats:
             stats.phase("waiting")
         while True:  # no plan is asked for, so none can fetch or evict anything

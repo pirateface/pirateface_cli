@@ -84,6 +84,7 @@ class Builder:
         self.max_size = None if args.max_size is None else args.max_size * 1024**3  # 0: any size
         self.max_rate = args.max_down  # already in bytes per second
         self.options = work_options(args, self.name)
+        self.locked = getattr(args, "name_locked", False)  # the runner holds the checkpoint's lock already
         self.claims = contextlib.ExitStack()
         self.requested = None  # says whether a drain was requested, once this lane's checkpoint is locked
         self.loop = None  # None: read the saved lease first
@@ -101,7 +102,8 @@ class Builder:
         """Lock this lane's checkpoint. Another process with the same --name may have it: downloads go on meanwhile."""
         if self.requested is None:
             try:
-                self.claims.enter_context(state.lock(self.name))
+                if not self.locked:
+                    self.claims.enter_context(state.lock(self.name))
             except state.CheckpointLocked:
                 self._say(f"[pirateface] smart-seed: not building: another pf process uses the name {self.name}")
                 return False

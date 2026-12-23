@@ -28,6 +28,7 @@ def _main():
             "  pf seed --dual-seed          1.1 twin alongside 1.0, same bytes (qBittorrent/spill)\n"
             "  pf work --once               one queued model, from Hugging Face\n"
             "  pf seed --budget SIZE          pledge disk space; auto-rotate the most-needed model files (pf smart-seed)\n"
+            "  pf seed --build                only build queued models and submit them; keeps nothing on disk\n"
             "  pf restore PATH              put a .torrent back on a listing\n"
             "  pf index [--sync|--add]      show the cached index, mirror it, or add it to qBittorrent\n"
             "  pf keep publish|resolve      a magnet pointer on the DHT, found by repo id\n"

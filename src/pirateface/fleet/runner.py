@@ -493,6 +493,10 @@ def _resume_held(fleet_dir, held, handles):
         # An unfinished download is seeded too, as far as it goes.
         if (not entry.partial or entry.full_bytes) and entry.infohash not in handles and on_disk(fleet_dir, entry):
             repos.setdefault(entry.infohash, entry.repo_id)
+    if repos:  # one request each, which can take many seconds together
+        print(
+            f"[pirateface] smart-seed: looking up {len(repos)} held torrent{'' if len(repos) == 1 else 's'}", flush=True
+        )
     for infohash, repo_id in repos.items():
         try:
             atp = _torrent_params(
@@ -508,6 +512,12 @@ def _resume_held(fleet_dir, held, handles):
             except Unsafe as e:
                 print(f"[pirateface] smart-seed: {repo_id}: {e}; not re-added")
                 continue
+        elif unfinished := [entry for entry in held.entries if entry.infohash == infohash and entry.full_bytes]:
+            size = ui.gb(sum(disk_bytes(fleet_dir, entry) for entry in unfinished))
+            print(
+                f"[pirateface] smart-seed: {ui.printable(repo_id)}: its .torrent is not available, so its unfinished "
+                f"download keeps {size} of the budget, in {torrent_dir(fleet_dir, infohash)}"
+            )
         atp.save_path = str(torrent_dir(fleet_dir, infohash))
         atp.flags |= lt.torrent_flags.default_dont_download
         h = _get_session().add_torrent(atp)

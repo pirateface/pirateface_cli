@@ -32,6 +32,7 @@ class LocalSite:
         self.cut = None  # answer a request with this many bytes, then nothing until released is set
         self.cut_path = ""  # only for files whose path ends so
         self.plans = 0  # plans sent
+        self.hold_torrents = False  # answer no .torrent until released is set
         self.released = threading.Event()
         test.addCleanup(self.released.set)
         self.sent = 0  # bytes of model files
@@ -80,6 +81,8 @@ class LocalSite:
 
             def do_GET(self):
                 if self.path in site.torrents:
+                    if site.hold_torrents:
+                        site.released.wait()
                     return self.answer(200, site.torrents[self.path])
                 if self.path.startswith("/announce"):
                     if "event=stopped" in self.path:  # a tracker that does not answer the goodbye

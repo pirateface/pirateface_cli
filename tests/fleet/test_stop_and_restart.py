@@ -216,6 +216,8 @@ class CompleteFiles(Case):
         del site.torrents[site.torrent]
         for _ in range(2):
             pf = self.start(site, "--budget", "7500K", poll=1, environ={"PF_METADATA_TIMEOUT": "1"})
+            said = "org/big: its .torrent is not available, so its unfinished download keeps 0.00 GB of the budget, in "
+            self.read_until(pf, said, file.parents[1].name)
             self.two_plans_later(site)
             pf.kill()
             pf.wait()
@@ -230,7 +232,11 @@ class Output(Case):
         self.wait_until_held(site, {"one.bin": True, "two.bin": True})
         pf.kill()
         pf.wait()
-        shown = self.read_until(self.start(site, "--budget", "3M"), "left of the budget", "seeding the 2 files")
+        site.hold_torrents = True
+        pf = self.start(site, "--budget", "3M")
+        self.read_until(pf, "looking up 2 held torrents")  # before the site answers
+        site.released.set()
+        shown = self.read_until(pf, "left of the budget", "seeding the 2 files")
         self.assertIn("2 more wanted files do not fit", shown)
         self.assertNotIn("skipped", shown)
 

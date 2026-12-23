@@ -56,6 +56,12 @@ class Case(unittest.TestCase):
             return {}
         return {entry["path"]: not entry["partial"] for entry in json.loads(manifest.read_text())["entries"]}
 
+    def wait_until_held(self, site, expected):
+        deadline = time.monotonic() + 40
+        while (held := self.held(site)) != expected:
+            self.assertLess(time.monotonic(), deadline, f"pf holds {held}, not {expected}")
+            time.sleep(0.05)
+
     def on_disk(self, site):
         folder = site.root / "cache" / "fleet"
         return sum(allocated_bytes(path) for path in folder.rglob("*.bin"))
@@ -84,26 +90,26 @@ class UnfinishedDownload(Case):
         shown = self.read_until(self.start(site), "org/new  1 file")
         self.assertIn("org/big  1 file, 6.0 MB: big.bin", shown)
         self.assertNotIn("not in the manifest", shown)
-        self.wait_for(lambda: self.held(site) == {"big.bin": True, "new.bin": True})
+        self.wait_until_held(site, {"big.bin": True, "new.bin": True})
         self.assertLess(site.sent, 6 * MB)
 
     def test_it_makes_room_when_it_no_longer_fits_the_budget(self):
         site = self.killed_halfway()
         shown = self.read_until(self.start(site, "--budget", "2M"), "org/new  1 file")
         self.assertNotIn("not in the manifest", shown)
-        self.wait_for(lambda: self.held(site) == {"new.bin": True})
+        self.wait_until_held(site, {"new.bin": True})
         self.assertLess(self.on_disk(site), 2 * MB)
 
     def test_it_makes_room_for_other_files_once_it_stalled(self):
-        site = self.killed_halfway(new=4 * MB)  # fits only without what is on disk of big.bin
+        site = self.killed_halfway(new=5 * MB)  # does not fit beside the 2 MB or more of big.bin
         del site.torrents[f"/api/torrents/{site.models.pop(0)['infohash']}.torrent"]
-        lost = self.start(site, "--budget", "6500K", environ={"PF_METADATA_TIMEOUT": "1"})
+        lost = self.start(site, "--budget", "6100K", environ={"PF_METADATA_TIMEOUT": "1"})
         self.read_until(lost, "asking again later", "budget is full")  # the second comes after the save
         lost.kill()
         lost.wait()
-        shown = self.read_until(self.start(site, "--budget", "6500K"), "org/new  1 file")
+        shown = self.read_until(self.start(site, "--budget", "6100K"), "org/new  1 file")
         self.assertNotIn("not in the manifest", shown)
-        self.wait_for(lambda: self.held(site) == {"new.bin": True})
+        self.wait_until_held(site, {"new.bin": True})
 
     def test_pf_0_3_14_still_reads_the_manifest(self):
         site = self.killed_halfway()
@@ -117,7 +123,7 @@ class Output(Case):
         files = {f"org/{name}": {f"{name}.bin": noise(size), "x": b"x"} for name, size in SIZES.items()}
         site = LocalSite(self, files, {f"org/{name}": [f"{name}.bin"] for name in SIZES})
         pf = self.start(site, "--budget", "3M")
-        self.wait_for(lambda: self.held(site) == {"one.bin": True, "two.bin": True})
+        self.wait_until_held(site, {"one.bin": True, "two.bin": True})
         pf.kill()
         pf.wait()
         shown = self.read_until(self.start(site, "--budget", "3M"), "budget is full", "seeding the 2 files")

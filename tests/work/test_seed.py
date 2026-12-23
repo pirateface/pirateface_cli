@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -21,7 +20,7 @@ from pirateface.fleet import runner as fleet
 from pirateface.fleet.apply import decide
 from pirateface.fleet.plan import Plan, PlanFile, PlanModel
 from pirateface.seed import user
-from pirateface.work import checkpoint, keep, runner, site, source, state
+from pirateface.work import checkpoint, hf_file, keep, runner, site, state
 from pirateface.work.errors import WorkUnreachable
 from tests.fleet.local_site import listening_session
 
@@ -37,8 +36,8 @@ class SeedWhatIsBuilt(unittest.TestCase):
             (checkpoint, "STATE_FILE", root / "work-lease.json"),
             (user, "YES", True),
             (site, "request", self.site),
-            (source, "_open", self.hugging_face),
-            (source, "ensure_public_repo", Mock()),
+            (hf_file, "Download", self.hugging_face),
+            (hf_file, "ensure_public_repo", Mock()),
             (heartbeat, "send", Mock()),
             (heartbeat, "start", Mock()),
             (account, "start", Mock()),
@@ -70,12 +69,10 @@ class SeedWhatIsBuilt(unittest.TestCase):
         files = [{"path": p, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for p, d in self.data.items()]
         return 200, {"repoId": self.repo, "revision": "abc123", "leaseId": "job", "files": files}
 
-    def hugging_face(self, url, headers, path, start, end, timeout, pause):
+    def hugging_face(self, url, headers, path, offset, size, connections):
         if path == self.offline:
             raise WorkUnreachable("offline")
-        chunk = io.BytesIO(self.data[path][start : end + 1])
-        chunk.status, chunk.geturl = 206, lambda: url
-        return chunk, len(self.data[path])
+        return (chunk for chunk in [self.data[path][offset:]] if chunk)
 
     def work(self, repo="org/model", budget=100 * MIB, threads=1, seed=True):
         """One pf work --once run."""
@@ -297,7 +294,7 @@ class SeedWhatIsBuilt(unittest.TestCase):
         self.assertEqual(self.held(), self.expected())
 
     def test_ctrl_c_during_a_build_gives_the_lease_back_and_keeps_the_progress(self):
-        with patch.object(source, "_open", side_effect=KeyboardInterrupt):
+        with patch.object(hf_file, "Download", side_effect=KeyboardInterrupt):
             self.smart_seed(Plan(MIB, 0, (), ()))
         self.assertTrue(self.asked[-1]["release"])
         self.assertIsNone(state.load(self.asked[0]["name"]))

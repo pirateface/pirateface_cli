@@ -11,7 +11,7 @@ from pirateface._internal.skip import SKIP, is_skipped_path, kept_files
 from pirateface.client import api
 from pirateface.config import API, TORRENT_OVERSIZE_MESSAGE, flag
 from pirateface.seed import hybrid, proofs, user
-from pirateface.work import build, checkpoint, control, site, source, state
+from pirateface.work import build, checkpoint, control, hf_file, site, source, state
 from pirateface.work.errors import LeaseHeld, LeaseLost, Oversize, WorkError, WorkUnreachable
 from pirateface.work.renewal import Lease
 from pirateface.work.runner.helpers import _job_size, _said
@@ -106,7 +106,7 @@ def _dropped_by_wider_rule(job, names):
 
 def _ensure_public_repo(run, job):
     try:
-        return source.ensure_public_repo(job["repoId"], job["revision"])
+        return hf_file.ensure_public_repo(job["repoId"], job["revision"])
     except WorkUnreachable as e:
         if _release(run.key, job, post=run.post):
             state.clear(run.name, files=False)

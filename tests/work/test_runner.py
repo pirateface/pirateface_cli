@@ -26,7 +26,7 @@ from unittest.mock import patch
 
 from pirateface._internal.skip import SKIP
 from pirateface.seed import user
-from pirateface.work import checkpoint, runner, source, state
+from pirateface.work import checkpoint, hf_file, runner, state
 from pirateface.work.errors import WorkError
 from pirateface.work.runner import jobs
 
@@ -145,7 +145,7 @@ class Loop(unittest.TestCase):
         checkpoint.save_files(job, 1 << 18, False, [], "t")
         script = Script((200, {"ok": True}), (200, {"released": True}), (204, None))
         with (
-            patch.object(source, "ensure_public_repo", return_value=names),
+            patch.object(hf_file, "ensure_public_repo", return_value=names),
             patch.object(jobs, "_build_and_submit", side_effect=WorkError("stop")) as build,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),

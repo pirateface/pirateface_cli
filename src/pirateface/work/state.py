@@ -7,6 +7,7 @@ import json
 import os
 import re
 
+from pirateface._internal.skip import SKIP
 from pirateface.work.checkpoint import _path, _write, clear_files
 
 __all__ = [
@@ -140,7 +141,7 @@ def lock_file(path):
 
 
 def save(job, name=None, *, submission=None):
-    saved = {"leaseId": job["leaseId"], "job": job}
+    saved = {"leaseId": job["leaseId"], "job": job, "rule": SKIP.pattern}  # the rule that filtered job["files"]
     if submission is not None:
         saved["submission"] = submission
     _write(_path(name), saved)

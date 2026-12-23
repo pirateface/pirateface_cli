@@ -45,7 +45,7 @@ def _check_public(repo, revision):
     that reports neither gated nor private lets the stream start. Anything else -- a 4xx or 429 from
     Hugging Face, a network failure, a body that is not an object -- means the repo could not be
     verified, not that it is public, so that raises WorkUnreachable (transient) rather than letting
-    the bytes flow.
+    the bytes flow. Returns the paths the repo has at this revision.
     """
     rev = urllib.parse.quote(revision or "main", safe="")
     url = f"{HF}/api/models/{repo}/revision/{rev}"
@@ -63,6 +63,9 @@ def _check_public(repo, revision):
         raise WorkUnreachable(f"could not verify {repo} is public (unexpected body); refusing to stream unverified")
     if data.get("gated") or data.get("private"):
         raise WorkError(f"{repo} is gated or private; refusing to stream it")
+    siblings = data.get("siblings")
+    names = [s.get("rfilename") for s in siblings if isinstance(s, dict)] if isinstance(siblings, list) else []
+    return [name for name in names if isinstance(name, str)]
 
 
 def ensure_public_repo(repo, revision):

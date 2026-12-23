@@ -177,6 +177,20 @@ class HandleUnrecordedTests(unittest.TestCase):
         asked.assert_called_once()
         self.assertFalse(self.leftover.exists())
 
+    def test_a_kept_file_that_a_plan_names_later_is_no_new_download(self):
+        kept = torrent_dir(self.fleet, C) / "new" / "new.bin"
+        _write(kept, 12)
+
+        def stopped(_model, files, started):
+            started("new", files)
+            raise KeyboardInterrupt
+
+        job = apply.FetchJob(_plan_for(14 * BLOCK).models[0], _plan_for(14 * BLOCK).models[0].files)
+        with self.assertRaises(KeyboardInterrupt):
+            runner._fetch(job, self.held, mock.Mock(**{"fetch.side_effect": stopped}))
+        entry = next(entry for entry in self.held.entries if entry.infohash == C)
+        self.assertEqual((entry.partial, entry.full_bytes), (True, 0))
+
     def test_ask_no_keeps(self):
         self._run("ask", answer="n\n")
         self.assertTrue(self.leftover.exists())

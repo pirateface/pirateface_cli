@@ -75,6 +75,11 @@ class Session:
     def keep_seeding(self, held):
         """Before each plan is applied: nothing to do, no one else changes this session's torrents."""
 
+    def wait_checked(self, infohashes):
+        """Wait until libtorrent has checked the files of these torrents, or cannot."""
+        while any(_checking(self.handles.get(infohash)) for infohash in infohashes):
+            time.sleep(0.25)
+
     def fetch(self, model, files, started):
         """(the torrent's folder name, the files placed), or FetchError. started: see fetch_model."""
         return fetch_model(model, files, self.fleet_dir, self.handles, started)
@@ -291,11 +296,11 @@ def _say_seeding(kept, held, handles):
                 checked[infohash] = files
     whole = [entry for entry in kept if entry in held.entries and checked.get(entry.infohash, {}).get(entry.path)]
     if whole:
-        print(f"[pirateface] smart-seed: seeding the {_count(whole)} kept from the last run", flush=True)
+        ui.say(f"[pirateface] smart-seed: seeding the {_count(whole)} kept from the last run")
 
 
 def _unfinished(held):
-    return [entry for entry in held.entries if entry.partial and entry.full_bytes]
+    return [entry for entry in held.entries if entry.full_bytes and not entry.stalled]
 
 
 def _finish_first(current, held):
@@ -362,9 +367,14 @@ def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0
     higher-priority files, fetch the missing files, and record what was placed."""
     held.entries = [entry for entry in held.entries if on_disk(fleet_dir, entry)]
     client.keep_seeding(held)
+    unfinished = [entry for entry in held.entries if entry.full_bytes]
+    missing = sum(max(entry.full_bytes - disk_bytes(fleet_dir, entry), 0) for entry in unfinished)
+    if unfinished and occupied_bytes(fleet_dir, held.entries) + missing > budget_bytes:
+        client.wait_checked({entry.infohash for entry in unfinished})  # one may have to go: know first what is whole
     _demote_unverified(fleet_dir, held, client.handles)
     built = built_here(fleet_dir, held.entries)
-    decision = apply.decide(current, held.entries, budget_bytes, fleet_dir, built, reserve)
+    incomplete = _incomplete(held, client.handles)
+    decision = apply.decide(current, held.entries, budget_bytes, fleet_dir, built, reserve, incomplete)
     if stats:
         stats.begin_plan(len(decision.skipped))
     for entry in decision.evictions:
@@ -374,18 +384,23 @@ def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0
             stats.phase("fetching")
         _fetch(job, held, client, stats)
         held.save()  # a fetch can take hours: a restart must not lose what earlier ones placed
-    if decision.skipped:
-        _say_full(budget_bytes, fleet_dir, held, len(decision.skipped), reserve)
+    _say_full(budget_bytes, fleet_dir, held, len(decision.skipped), reserve)
     held.save()
 
 
 def _say_full(budget_bytes, fleet_dir, held, count, reserve):
-    """One line for the wanted files that do not fit, said again only when it changes."""
-    left = ui.gb(max(budget_bytes - occupied_bytes(fleet_dir, held.entries), 0))
+    """One line for the wanted files that do not fit, or for a budget below what is here, said again only when it
+    changes."""
+    occupied = occupied_bytes(fleet_dir, held.entries)
     kept = [entry for entry in held.entries if not entry.partial]
-    line = f"the budget is full: {count} more wanted file{' does' if count == 1 else 's do'} not fit in the {left} left"
-    if reserve:
-        line += ", part of which is held for models built here"
+    if occupied > budget_bytes:
+        line = f"{ui.gb(occupied)} is here, over the budget of {ui.gb(budget_bytes)}: pf downloads nothing more. Files"
+        line += " that are complete, or that it could not check, are deleted only when the plan lets them go"
+    elif count:
+        line = f"{count} more wanted file{' does' if count == 1 else 's do'} not fit in the {ui.gb(budget_bytes - occupied)}"
+        line += " left of the budget" + (", part of which is held for models built here" if reserve else "")
+    else:
+        return
     if kept:
         line += f". The {_count(kept)} held here go{'es' if len(kept) == 1 else ''} on seeding"
     if ui.once(line):
@@ -475,7 +490,7 @@ def _resume_held(fleet_dir, held, handles):
     checks the files on disk and seeds what verifies."""
     repos = {}
     for entry in held.entries:
-        # One that a stop cut short is seeded too, as far as it goes. One that stalled waits for a plan to name it.
+        # An unfinished download is seeded too, as far as it goes.
         if (not entry.partial or entry.full_bytes) and entry.infohash not in handles and on_disk(fleet_dir, entry):
             repos.setdefault(entry.infohash, entry.repo_id)
     for infohash, repo_id in repos.items():
@@ -518,6 +533,29 @@ def _checked(handle):
         return {path: have[i] >= ti.files().file_size(i) for path, i in _file_indexes(ti).items()}
     except Exception:  # no handle, or one mid-removal
         return {}
+
+
+def _checking(handle):
+    """Whether libtorrent is still checking a torrent's files. A file it cannot read ends that with an error."""
+    try:
+        st = handle.status()
+        return st.has_metadata and st.state in _CHECKING and not st.errc.value()
+    except Exception:  # no handle, or one mid-removal
+        return False
+
+
+def _incomplete(held, handles):
+    """(infohash, path) of the unfinished downloads that a check without errors found to miss bytes. One pf could not
+    read or check, or has no torrent of, may be whole."""
+    found = set()
+    for entry in held.entries:
+        handle = handles.get(entry.infohash)
+        if entry.full_bytes and _checked(handle).get(entry.path) is False:
+            with contextlib.suppress(Exception):  # a handle mid-removal
+                error = getattr(handle.status(), "errc", None)  # qBittorrent: _checked knows nothing of one in error
+                if not (error and error.value()):
+                    found.add((entry.infohash, entry.path))
+    return found
 
 
 def _demote_unverified(fleet_dir, held, handles):
@@ -591,7 +629,12 @@ def _fetch(job, held, client, stats=None):
 
     def started(name, files):
         # Before the first byte: after a stop or a kill, the next start knows these files and finishes them first.
-        _record_fetched(held, model, name, (), (), files)
+        # Not so what was here already, damaged or kept by the user: it is no new download, and pf never gives it up.
+        mine = {entry.path for entry in held.entries if entry.infohash == model.infohash and entry.full_bytes}
+        folder = torrent_dir(held.fleet_dir, model.infohash) / name
+        old = [file for file in files if file.path not in mine and (folder / file.path).is_file()]
+        sizes = [(file, allocated_bytes(folder / file.path)) for file in old]
+        _record_fetched(held, model, name, (), sizes, [file for file in files if file not in old])
         held.save()
 
     try:
@@ -608,11 +651,12 @@ def _fetch(job, held, client, stats=None):
         placed = getattr(e, "placed", ())
         partials = getattr(e, "partials", ())
     if failed:  # no longer finished first, so that it neither blocks other downloads nor keeps its space from them
-        held.entries = [
-            dataclasses.replace(entry, full_bytes=0) if entry.infohash == model.infohash else entry
-            for entry in held.entries
-            if entry.infohash != model.infohash or not entry.full_bytes or on_disk(held.fleet_dir, entry)
+        mine = [entry for entry in held.entries if entry.infohash == model.infohash and entry.full_bytes]
+        held.entries = [entry for entry in held.entries if entry not in mine] + [
+            dataclasses.replace(entry, stalled=True) for entry in mine if on_disk(held.fleet_dir, entry)
         ]
+        unfinished = {entry.path for entry in mine}
+        partials = [(file, size) for file, size in partials if file.path not in unfinished]
     if not name:
         _release_if_unheld(model.infohash, held, client)
         return

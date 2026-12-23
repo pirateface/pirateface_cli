@@ -118,7 +118,7 @@ def goodbye():
         signal.signal(signal.SIGINT, signal.SIG_DFL)
     if _session.get_torrents():
         print(
-            "\nStopping: telling the trackers, which can take some seconds. Your files are safe; "
+            "\nStopping: telling the trackers, which can take some seconds. Complete files and pieces are kept; "
             "press Ctrl-C again to stop at once.",
             file=sys.stderr,
         )

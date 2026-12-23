@@ -24,7 +24,7 @@ class Decision:
     skipped: list = field(default_factory=list)  # (repo_id, path or None, reason) files not fetched this cycle
 
 
-def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0):
+def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0, incomplete=()):
     """The fetch jobs and evictions this plan needs, in plan order (the plan's priority order).
 
         `held` is the manifest's entries with files that are gone already pruned. Bytes occupied by held
@@ -33,20 +33,21 @@ def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0):
         space is not there. A file too big for the budget is skipped without evicting anything for it. The plan's evict array is
     the set of eligible candidates, not a resolved drop list: only the least-priority candidates needed
     to free the space are dropped, most-wanted held files never. `protected` infohashes are never evicted.
+    `incomplete`: (infohash, path) of the unfinished downloads known to miss bytes. Only these may go without the plan
+    naming them, once they stalled or no longer fit.
     `reserve` bytes stay free for models built here: a download that would use them is dropped from the decision,
     together with its evictions, so a reserve can never cause an eviction."""
     decision = Decision()
     # Partials are on disk but unusable: the plan must still ask the worker to fetch them.
     held_keys = {(entry.infohash, entry.path) for entry in held if not entry.partial}
     occupied = used = store.occupied_bytes(fleet_dir, held)  # used: without the downloads that the reserve drops
-    # A partial that pf no longer tries to finish (it stalled) can go too, but never one that it still wants to finish.
     named = {(entry.infohash, entry.path) for entry in store.evictable(held, plan.evict)}
     evict_pool = [
         entry
         for entry in held
         if entry.infohash not in protected
-        and (entry.partial or (entry.infohash, entry.path) in named)
-        and not entry.full_bytes
+        and (entry.infohash, entry.path) in (incomplete if entry.full_bytes else named)
+        and (entry.stalled or not entry.full_bytes)
     ]
     # The plan's evict list is a set of candidates, not a drop list: order it least priority first
     # (superseded files the plan no longer lists, then the last-ranked models), so the minimum needed
@@ -55,9 +56,7 @@ def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0):
     for rank, model in enumerate(plan.models):
         ranks[model.infohash] = rank
         ranks[model.repo_id] = rank
-    evict_pool.sort(
-        key=lambda entry: (ranks.get(entry.infohash, ranks.get(entry.repo_id, len(ranks))), entry.partial), reverse=True
-    )
+    evict_pool.sort(key=lambda entry: ranks.get(entry.infohash, ranks.get(entry.repo_id, len(ranks))), reverse=True)
     for rank, model in enumerate(plan.models):
         fitting = []
         for file in model.files:
@@ -94,7 +93,13 @@ def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0):
                     (model.repo_id, file.path, f"needs {need} bytes and only {left} are left in the budget")
                 )
                 # It cannot be finished: what it has on disk may go for other files, and goes now when over the budget.
-                spare = [entry for entry in mine if entry.full_bytes]
+                spare = [
+                    entry
+                    for entry in mine
+                    if entry not in evict_pool
+                    and (entry.infohash, entry.path) in incomplete
+                    and entry.infohash not in protected
+                ]
                 if spare and occupied > budget_bytes:
                     decision.evictions.extend(spare)
                     freed = sum(store.disk_bytes(fleet_dir, entry) for entry in spare)

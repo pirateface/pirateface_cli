@@ -333,6 +333,9 @@ class QBittorrentSession:
         except (OSError, RuntimeError) as e:
             print(f"[pirateface] smart-seed: could not check what qBittorrent seeds: {e}", file=sys.stderr)
 
+    def wait_checked(self, infohashes):
+        """Nothing to wait for: what qBittorrent has not checked yet stays until the next plan."""
+
     def keep_seeding(self, held):
         """Before each plan: every held file's torrent is in qBittorrent and running (re-added if it was removed,
         rechecked if it lost its files, started if stopped); a Smart Seeding torrent nothing is held of is removed
@@ -364,10 +367,13 @@ class QBittorrentSession:
         """One of pf's torrents without a whole held file: it keeps seeding what it has of partial ones, else it goes.
         One in an error state goes too: the next fetch adds it again, which clears the error."""
         h = torrent["hash"]
-        if torrent.get("state") in BROKEN or not any(_matches(torrent, infohash) for infohash in partial):
+        infohash = next((infohash for infohash in partial if _matches(torrent, infohash)), None)
+        if torrent.get("state") in BROKEN or infohash is None:
             self.qbt.remove(h)
             return
         claimed.add(h)
+        if infohash not in self.handles:
+            self.handles[infohash] = _Handle(self.qbt, torrent)
         self._stop_unfinished(h, self._files(h))
 
     @contextlib.contextmanager

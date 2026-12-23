@@ -100,22 +100,126 @@ class UnfinishedDownload(Case):
         self.wait_until_held(site, {"new.bin": True})
         self.assertLess(self.on_disk(site), 2 * MB)
 
+    def stalled(self, poll=None):
+        """killed_halfway(), then a run in which big.bin gets no byte more. The plan names only new.bin, of 5 MB: it does
+        not fit beside the 2 MB or more of big.bin."""
+        site = self.killed_halfway(new=5 * MB)
+        del site.models[0]
+        site.released.clear()
+        site.cut, site.cut_path = 0, "big.bin"
+        pf = self.start(site, "--budget", "6100K", poll=poll, environ={"PF_STALL_TIMEOUT": "2"})
+        # The second text comes after the stall is in the manifest.
+        return site, pf, self.read_until(pf, "asking again later", "more wanted file")
+
     def test_it_makes_room_for_other_files_once_it_stalled(self):
-        site = self.killed_halfway(new=5 * MB)  # does not fit beside the 2 MB or more of big.bin
-        del site.torrents[f"/api/torrents/{site.models.pop(0)['infohash']}.torrent"]
-        lost = self.start(site, "--budget", "6100K", environ={"PF_METADATA_TIMEOUT": "1"})
-        self.read_until(lost, "asking again later", "budget is full")  # the second comes after the save
-        lost.kill()
-        lost.wait()
-        shown = self.read_until(self.start(site, "--budget", "6100K"), "org/new  1 file")
+        site, _, shown = self.stalled(poll=1)
         self.assertNotIn("not in the manifest", shown)
         self.wait_until_held(site, {"new.bin": True})
+
+    def test_a_restart_tries_it_once_more_after_a_stall(self):
+        site, pf, _ = self.stalled()
+        pf.kill()
+        pf.wait()
+        site.cut = None
+        site.released.set()
+        self.read_until(self.start(site, "--budget", "6100K"), "org/big  1 file")
+        self.wait_until_held(site, {"big.bin": True})
 
     def test_pf_0_3_14_still_reads_the_manifest(self):
         site = self.killed_halfway()
         known = {"path", "file_root", "infohash", "repo_id", "torrent_name", "size_bytes", "partial"}
         for entry in json.loads((site.root / "cache" / "fleet" / "state.json").read_text())["entries"]:
             self.assertLessEqual(set(entry), known)
+
+
+class CompleteFiles(Case):
+    """Only an unfinished download may go without the plan naming it, never a file that is or was whole."""
+
+    def holding(self):
+        """(a site whose first model pf holds, that file). The plan names only new.bin from now on."""
+        site = LocalSite(
+            self,
+            {"org/held": {"held.bin": noise(3 * MB), "x": b"x"}, "org/new": {"new.bin": noise(2 * MB), "x": b"x"}},
+            {"org/held": ["held.bin"], "org/new": ["new.bin"]},
+        )
+        new = site.models.pop()
+        pf = self.start(site)
+        self.wait_until_held(site, {"held.bin": True})
+        pf.kill()
+        pf.wait()
+        file = site.root / "cache" / "fleet" / site.models[0]["infohash"] / "model-0" / "held.bin"
+        site.models = [new]
+        return site, file
+
+    def two_plans_later(self, site):
+        plans = site.plans + 2
+        self.wait_for(lambda: site.plans > plans)
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs file permissions")
+    def test_a_held_file_that_could_not_be_read_at_the_start_is_kept(self):
+        site, file = self.holding()
+        file.chmod(0)
+        self.start(site, "--budget", "4M", poll=1)
+        self.wait_until_held(site, {"held.bin": False})
+        file.chmod(0o600)
+        self.two_plans_later(site)
+        self.assertTrue(file.exists())
+
+    def test_a_damaged_file_built_here_is_kept_after_a_stop_and_with_a_smaller_budget(self):
+        site, file = self.holding()
+        built = file.parents[1].name
+        (file.parents[1] / f"{built}.torrent").write_bytes(site.torrents[f"/api/torrents/{built}.torrent"])
+        with file.open("r+b") as f:
+            f.write(b"damaged")
+        site.cut = 0
+        listing = {"path": "held.bin", "size_bytes": 3 * MB, "seeders": 1}
+        new, site.models = site.models, [{"repo_id": "org/held", "infohash": built, "files": [listing]}]
+        pf = self.start(site, poll=1)
+        self.read_until(pf, "org/held  1 file")
+        pf.kill()
+        pf.wait()
+        site.models, site.cut = new, None
+        site.released.set()
+        self.read_until(self.start(site, "--budget", "2M"), "over the budget")
+        self.assertTrue(file.exists())
+
+    def shard_and_half(self):
+        """(a site, the whole a.bin of 3 MB): pf was killed while it fetched a.bin and b.bin, with 1 MB of b.bin."""
+        site = LocalSite(
+            self,
+            {
+                "org/big": {"a.bin": noise(3 * MB), "b.bin": noise(3 * MB)},
+                "org/new": {"new.bin": noise(4 * MB), "x": b""},
+            },
+            {"org/new": ["new.bin"]},
+        )
+        site.cut, site.cut_path = MB, "b.bin"
+        pf = self.start(site)
+        file = site.root / "cache" / "fleet" / site.models[0]["infohash"] / "model-0" / "a.bin"
+        whole = (site.root / "web" / "model-0" / "a.bin").read_bytes()
+        self.wait_for(lambda: file.exists() and file.read_bytes() == whole and self.on_disk(site) > 3 * MB)
+        pf.kill()
+        pf.wait()
+        site.cut = None
+        site.released.set()
+        site.torrent = f"/api/torrents/{site.models.pop(0)['infohash']}.torrent"
+        return site, file
+
+    def test_a_smaller_budget_gives_up_the_incomplete_shard_and_keeps_the_whole_one(self):
+        site, file = self.shard_and_half()
+        self.start(site, "--budget", "2M")
+        self.wait_until_held(site, {"a.bin": True})
+        self.assertTrue(file.exists())
+
+    def test_a_whole_shard_is_kept_while_its_torrent_cannot_be_had(self):
+        site, file = self.shard_and_half()
+        del site.torrents[site.torrent]
+        for _ in range(2):
+            pf = self.start(site, "--budget", "7500K", poll=1, environ={"PF_METADATA_TIMEOUT": "1"})
+            self.two_plans_later(site)
+            pf.kill()
+            pf.wait()
+        self.assertTrue(file.exists())
 
 
 class Output(Case):
@@ -126,7 +230,7 @@ class Output(Case):
         self.wait_until_held(site, {"one.bin": True, "two.bin": True})
         pf.kill()
         pf.wait()
-        shown = self.read_until(self.start(site, "--budget", "3M"), "budget is full", "seeding the 2 files")
+        shown = self.read_until(self.start(site, "--budget", "3M"), "left of the budget", "seeding the 2 files")
         self.assertIn("2 more wanted files do not fit", shown)
         self.assertNotIn("skipped", shown)
 

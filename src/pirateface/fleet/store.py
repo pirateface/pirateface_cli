@@ -78,7 +78,8 @@ class HeldFile:
     torrent_name: str  # the folder the torrent writes under the Smart Seeding directory
     size_bytes: int
     partial: bool = False  # True when the file is only partly on disk: size_bytes is the actual on-disk size
-    full_bytes: int = 0  # its whole size while pf still wants to finish it, whatever later plans name
+    full_bytes: int = 0  # the whole size of a new download that pf has not finished, whatever later plans name
+    stalled: bool = False  # that download got nowhere in this run. Not saved: a restart tries it once more
 
 
 @dataclass
@@ -125,6 +126,8 @@ class Store:
     def save(self):
         entries = [asdict(entry) for entry in self.entries]
         full = {f"{entry['infohash']}/{entry['path']}": entry.pop("full_bytes") for entry in entries}
+        for entry in entries:
+            del entry["stalled"]
         unfinished = {key: size for key, size in full.items() if size}
         write_bytes(
             self.fleet_dir / MANIFEST, json.dumps({"entries": entries, "unfinished": unfinished}, indent=1).encode()

@@ -30,6 +30,8 @@ class LocalSite:
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.torrents, self.models = {}, []
         self.cut = None  # answer a request with this many bytes, then nothing until released is set
+        self.cut_path = ""  # only for files whose path ends so
+        self.plans = 0  # plans sent
         self.released = threading.Event()
         test.addCleanup(self.released.set)
         self.sent = 0  # bytes of model files
@@ -73,6 +75,7 @@ class LocalSite:
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 plan = {"budget_bytes": 1 << 30, "allocated_bytes": 0, "models": site.models, "evict": []}
+                site.plans += self.path.endswith("/plan")
                 self.answer(200, json.dumps(plan).encode())
 
             def do_GET(self):
@@ -89,7 +92,8 @@ class LocalSite:
                     return self.answer(404, b"")
                 data = (site.root / urllib.parse.unquote(self.path[1:])).read_bytes()
                 first, last = self.headers["Range"].removeprefix("bytes=").split("-")
-                body, cut = data[int(first) : int(last) + 1], site.cut
+                body = data[int(first) : int(last) + 1]
+                cut = site.cut if self.path.endswith(site.cut_path) else None
                 site.sent += len(body[:cut])
                 self.answer(206, body, cut, Content_Range=f"bytes {first}-{last}/{len(data)}")
                 if cut is not None:
@@ -101,9 +105,9 @@ class LocalSite:
 
         return Handler
 
-    def pf_seed(self, *options, terminal=None, tracker=False, environ=None):
+    def pf_seed(self, *options, terminal=None, tracker=False, poll=None, environ=None):
         """pf seed --budget in its own process, stdout and stderr in one pipe. terminal: a file descriptor to use
-        for all three instead. tracker: announce to this site."""
+        for all three instead. tracker: announce to this site. poll: seconds between two plans."""
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PF_", "PIRATEFACE_"))}
         env |= {
             "PYTHONPATH": str(SRC),
@@ -117,11 +121,14 @@ class LocalSite:
             "PF_LISTEN": "127.0.0.1:0",
             "PF_NO_DHT": "1",
         } | (environ or {})
+        code = PF.format([f"{self.url}/announce"] if tracker else [])
+        if poll:
+            code = f"from pirateface.fleet import runner; runner.POLL_SECONDS = {poll}; {code}"
         return subprocess.Popen(
             [
                 sys.executable,
                 "-c",
-                PF.format([f"{self.url}/announce"] if tracker else []),
+                code,
                 "seed",
                 "--budget",
                 "1G",

@@ -48,8 +48,12 @@ class Status:
                 continue  # asking for the peers costs more than all the rest
             with contextlib.suppress(Exception):  # removed meanwhile
                 peers = self.stats.handles[torrent["infohash"]].get_peer_info()
-                # A web seed is no peer.
-                self.connected += sum(peer.connection_type == peer.standard_bittorrent for peer in peers)
+                # Neither a web seed nor an address that has not answered is a connected peer.
+                self.connected += sum(
+                    peer.connection_type == peer.standard_bittorrent
+                    and not peer.flags & (peer.connecting | peer.handshake)
+                    for peer in peers
+                )
                 self.leechers |= {peer.ip[0] for peer in peers if peer.total_upload}
                 if now := {peer.ip[0] for peer in peers if peer.payload_up_speed and not peer.flags & peer.seed}:
                     self.pulling[torrent["infohash"]] = now
@@ -242,10 +246,13 @@ def shown(held, stats, redraw=True):
         os.kill(os.getpid(), number)
 
     terminal = Terminal(status).__enter__() if redraw else None
-    if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL and threading.current_thread() is threading.main_thread():
+    main = threading.current_thread() is threading.main_thread()
+    if ours := main and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL:
         signal.signal(signal.SIGTERM, terminated)
     threading.Thread(target=follow, daemon=True).start()
     try:
         yield
     finally:
         end()
+        if ours:  # libtorrent may take its time to stop, and Python's handlers do not run meanwhile
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)

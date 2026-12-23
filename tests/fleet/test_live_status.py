@@ -101,10 +101,13 @@ class OnATerminal(unittest.TestCase):
         shown = seeder.see(r"seeded for \d+ s, sent 6\.0 MB to 1 leecher\n", "Stopped")
         self.assertNotIn("nobody", shown)
 
-    def test_downloads_are_drawn_below_and_the_web_seed_is_no_peer(self):
+    def test_downloads_are_drawn_below_and_who_sends_or_never_answers_is_no_peer(self):
         files = {f"org/{name}": {f"{name}.bin": os.urandom(20 * MB), "x": b"x"} for name in ("one", "two")}
         site = LocalSite(self, files, slow=dict.fromkeys(files, 2 * MB))
-        seeder = Seeder(self, columns=100, site=site)
+        silent = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(silent.close)
+        site.peers = {bytes.fromhex(model["infohash"]): silent.getsockname()[1] for model in site.models}
+        seeder = Seeder(self, columns=100, site=site, tracker=True)
         shown = seeder.see(r"down        [\d.]+ MB/s, 2 downloads\nmodel-0 .* MB/s\nmodel-1 .* [1-9][\d.]* MB/s")
         self.assertIn("0 peers connected", shown)
         self.assertNotRegex(seeder.output, r"[1-9]\d* peers? connected")  # nor before the first bytes came

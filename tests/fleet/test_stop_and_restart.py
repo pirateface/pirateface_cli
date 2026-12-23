@@ -293,6 +293,17 @@ class CtrlC(Case):
         pf.wait(3)
         self.assertNotIn(b"Traceback", pf.stdout.read())
 
+    def test_sigterm_ends_the_wait_for_a_tracker(self):
+        site = LocalSite(self, {"org/one": {"one.bin": noise(MB), "x": b"x"}})
+        pf = self.start(site, tracker=True)
+        self.wait_for(lambda: self.held(site).get("one.bin") and site.announced)
+        pf.send_signal(signal.SIGINT)
+        self.read_until(pf, "press Ctrl-C again")
+        time.sleep(1)
+        self.assertIsNone(pf.poll())
+        pf.terminate()
+        self.assertEqual(pf.wait(3), -signal.SIGTERM)
+
 
 if __name__ == "__main__":
     unittest.main()

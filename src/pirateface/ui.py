@@ -2,6 +2,7 @@ import os
 import sys
 import threading
 from pathlib import Path
+from unicodedata import east_asian_width
 
 from tqdm.auto import tqdm
 
@@ -187,9 +188,10 @@ class _Bar(tqdm):
 
 
 def bars():
-    """The open progress bars as text, the oldest first."""
+    """The open progress bars as text, the oldest first, every character one column wide."""
     with tqdm.get_lock():
-        return [str(bar) for bar in sorted(tqdm._instances, key=lambda bar: abs(bar.pos)) if not bar.disable]
+        lines = [str(bar) for bar in sorted(tqdm._instances, key=lambda bar: abs(bar.pos)) if not bar.disable]
+    return ["".join("?" if east_asian_width(char) in "WF" else char for char in line) for line in lines]
 
 
 def repo_progress(repo_id):

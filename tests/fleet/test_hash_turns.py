@@ -15,6 +15,7 @@ from tests.fleet.test_hash_memory import OFF, _torrent
 from tests.fleet.test_parallel_downloads import Case
 
 FOREVER = 600
+V1_KEYS = (b"files", b"pieces")
 
 
 def _limits(quiet, turn=FOREVER):
@@ -59,6 +60,22 @@ class Turns(Case):
         site.release()
         self.until(lambda: site.held() == {"old/0", "old/1"}, "both")
         self.assertNotIn("asking again later", self.shown())
+
+    def test_the_turn_ends_with_its_download(self):
+        site = self.site(5)
+        self.start(site, setup=_limits(quiet=FOREVER))
+        self.until(lambda: len(site.held()) == 5, "all of them, though their hashes never came")
+
+    def test_a_v2_torrent_without_hashes_is_refused_with_a_clear_message(self):
+        site = self.site(1)
+        old = f"/api/torrents/{site.models[0]['infohash']}.torrent"
+        info = {key: value for key, value in lt.bdecode(site.torrents[old])[b"info"].items() if key not in V1_KEYS}
+        data = lt.bencode({b"info": info})
+        site.models[0]["infohash"] = str(lt.torrent_info(data).info_hashes().v2)
+        site.torrents[f"/api/torrents/{site.models[0]['infohash']}.torrent"] = data
+        self.start(site)
+        self.until(lambda: "asking again later" in self.shown(), "the failure")
+        self.assertIn("the torrent has no file list this client can read", self.shown())
 
     def test_the_turn_ends_though_hashes_go_on_coming(self):
         site = self.site(2, slow=["old/0", "old/1"])

@@ -233,12 +233,20 @@ def _incomplete(cause, folder, states, checking):
 def fetch_model(model, files, fleet_dir, handles, sharing, started=lambda name, files: None):
     """Download the model's selected files into the Smart Seeding directory; the shared session seeds them from
     there. A generator, so the caller can run several at once: whenever it has to wait it yields whether the download is
-    slow, or WAITS, and it never blocks for long. sharing() is how many run now. `handles` maps infohash to the open handle, so
-    several models on one swarm share it. Returns (the torrent's folder name under the Smart Seeding directory, the
-    files placed). Raises FetchError when this cycle cannot get every byte; files already on disk from an earlier
-    attempt are re-checked by libtorrent, not rewritten, and a mid-download failure carries the files that did arrive.
-    started(folder name, files) is called before any of their bytes are written."""
+    slow, or WAITS, and it never blocks for long. sharing() is how many run now. `handles` maps infohash to the open
+    handle, so several models on one swarm share it. Returns (the torrent's folder name under the Smart Seeding
+    directory, the files placed). Raises FetchError when this cycle cannot get every byte; files already on disk from an
+    earlier attempt are re-checked by libtorrent, not rewritten, and a mid-download failure carries the files that did
+    arrive. started(folder name, files) is called before any of their bytes are written."""
     h, created = yield from _open_handle(model, fleet_dir, handles)
+    try:
+        return (yield from _fetch_files(model, files, fleet_dir, handles, h, created, sharing, started))
+    finally:
+        h.turn = None  # its peers leave now, so few hashes still come: the next torrent need not wait for them
+
+
+def _fetch_files(model, files, fleet_dir, handles, h, created, sharing, started):
+    """fetch_model, once the torrent is open."""
     yield from _wait_for_metadata(model, h, created, handles)
     ti = h.torrent_file()
     _refuse_unsafe(model, h, ti, handles)

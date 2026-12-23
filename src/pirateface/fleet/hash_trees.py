@@ -58,7 +58,7 @@ class Handle:
         self.patience, self.rate = QUIET_SECONDS, 0
         self.unfinished = False  # whether the last look left trees that miss hashes
         self.asked = False  # whether peers were ever asked for hashes
-        self.turn = None  # when its download began to learn the hashes
+        self.turn = None  # when its download began to learn the hashes; None again once that has ended
         if atp.ti is not None:
             self.examine(atp)
         self.open(atp)
@@ -74,7 +74,7 @@ class Handle:
         self.turn = self.changed = time.monotonic()
 
     def learning(self):
-        """Whether the next torrent has to wait: this one had its turn, and trees may still be built for it."""
+        """Whether the next torrent has to wait: this one is being downloaded, and trees may still be built for it."""
         now = time.monotonic()
         return (
             not self.complete
@@ -161,7 +161,8 @@ def look_for_peers(handle):
         if data := alerts.resume_data(handle.raw):
             atp = lt.read_resume_data(data)
             atp.ti = handle.raw.torrent_file()
-            handle.rate = handle.slowest() if handle.factor else 0  # as at first
+            # As at first. One that knows its hashes by now is not watched any more: nothing would lift the limit.
+            handle.rate = 0 if handle.complete or not handle.factor else handle.slowest()
             _add_again(handle, atp)
 
 
@@ -198,8 +199,10 @@ def _layered(ti):
 
 def _missing_trees(atp):
     """(bytes of its hash tree, bytes of hashes a peer sends at a time) of each file whose piece hashes are missing."""
-    # Only create_torrent shows the layers that a loaded .torrent brought.
-    layers = lt.create_torrent(atp.ti).generate().get(b"piece layers", {})
+    layers = {}
+    with contextlib.suppress(RuntimeError):  # a v2-only torrent without them, which it cannot write
+        # Only create_torrent shows the layers that a loaded .torrent brought.
+        layers = lt.create_torrent(atp.ti).generate().get(b"piece layers", {})
     return [
         (_tree_bytes(size), min(32 * -(-size // atp.ti.piece_length()), 16384))  # 512 hashes at a time
         for _, root, size in _layered(atp.ti)

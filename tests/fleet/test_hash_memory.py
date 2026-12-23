@@ -128,6 +128,11 @@ class HashMemoryTests(unittest.TestCase):
             for flags in 0, 0x80:  # a v1 peer, a v2 peer
                 self.assertEqual(self.download(session.listen_port(), self.bare, flags), WANTED)
 
+    def test_one_that_knows_its_hashes_after_the_wait_is_not_held_back(self):
+        with self.learning(128 << 20, self.site.root / "cache") as (_, handle, _):
+            hash_trees.look_for_peers(handle)
+            self.assertLess(handle.download_limit(), 1)
+
     def test_trees_go_when_the_hashes_cannot_be_saved(self):
         (self.site.root / "file").write_bytes(b"")
         with self.learning(1 << 40, self.site.root / "file") as (_, handle, _):

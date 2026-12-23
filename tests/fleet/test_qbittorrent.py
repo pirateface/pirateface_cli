@@ -36,7 +36,7 @@ from pirateface.fleet.plan import Plan, PlanFile, PlanModel
 from pirateface.fleet.qbittorrent import TAG, QBittorrentSession, _with_trackers
 from pirateface.fleet.rates import RateSnapshot
 from pirateface.fleet.stats import Stats
-from pirateface.fleet.store import HeldFile, Store
+from pirateface.fleet.store import HeldFile, Store, occupied_bytes
 from pirateface.seed import hybrid
 from pirateface.seed.clients import LoginRefused, QBittorrent
 
@@ -713,18 +713,54 @@ class Dropping(Base):
         self.assertNotIn("torrents/filePrio", paths[paths.index("torrents/stop") : paths.index("torrents/recheck")])
         self.assertIn("torrents/filePrio", paths[paths.index("torrents/recheck") :])
 
-    def test_a_file_that_could_not_be_deleted_is_not_forgotten(self):
+    def evicting(self, refusals):
+        """(the session, the store) with a.bin held, whose first deletes are refused."""
         session = self.session()
-        session.fetch(_model(), _model().files)
-        held = _store([_held("a.bin")])
-        with mock.patch.object(Path, "unlink", side_effect=PermissionError("denied")), self.assertRaises(OSError):
+        session.fetch(_model(), _model().files[:1])
+        unlink, left = Path.unlink, [refusals]
+
+        def refused(path, **kwargs):
+            if path.name == "a.bin" and left[0]:
+                left[0] -= 1
+                raise PermissionError(f"in use: {path}")
+            unlink(path, **kwargs)
+
+        for patch in (mock.patch.object(Path, "unlink", refused), mock.patch.object(qbittorrent, "DELETE_SECONDS", 1)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return session, _store([_held("a.bin")])
+
+    def test_a_file_that_can_never_be_deleted_is_tried_in_one_cycle_only_and_still_counts(self):
+        session, held = self.evicting(refusals=10**9)
+        with self.assertRaisesRegex(PermissionError, "a.bin"):
             runner._evict(held.entries[0], self.fleet, held, session)
-        self.assertEqual(held.entries, [_held("a.bin")])
-        with mock.patch.object(qbittorrent, "_cannot_delete", return_value=True), self.assertRaises(Unusable):
-            runner._evict(held.entries[0], self.fleet, held, session)
-        self.assertEqual(held.entries, [_held("a.bin")])
+        self.assertEqual(held.entries, [])  # the next plan goes on without it
+        self.assertGreaterEqual(occupied_bytes(self.fleet, []), len(FILES["a.bin"]))
+
+    def test_a_file_open_for_a_moment_is_still_evicted(self):
+        session, held = self.evicting(refusals=3)
         runner._evict(held.entries[0], self.fleet, held, session)
         self.assertEqual((held.entries, (self.dir / NAME / "a.bin").exists()), ([], False))
+
+    def test_a_file_is_not_forgotten_when_qbittorrent_is_away_or_its_folder_is_read_only(self):
+        session, held = self.evicting(refusals=0)
+        away = mock.patch.object(self.qbt, "_open", side_effect=ConnectionRefusedError("restarting"))
+        for problem, error in ((away, OSError), (mock.patch.object(qbittorrent, "_cannot_delete"), Unusable)):
+            with problem, self.assertRaises(error):
+                runner._evict(held.entries[0], self.fleet, held, session)
+            self.assertEqual(held.entries, [_held("a.bin")])
+        runner._evict(held.entries[0], self.fleet, held, session)
+        self.assertEqual((held.entries, (self.dir / NAME / "a.bin").exists()), ([], False))
+
+    def test_a_file_deleted_just_before_pf_was_killed_is_not_wanted_after_the_restart(self):
+        session = self.session()
+        session.fetch(_model(), _model().files)
+        (self.dir / NAME / "a.bin").unlink()
+        self.qbt.log.clear()
+        session.keep_seeding(_store([_held("b.bin")]))
+        paths = [path for path, _ in self.qbt.log]
+        self.assertLess(paths.index("torrents/recheck"), paths.index("torrents/filePrio"))
+        self.assertEqual([e["priority"] for e in self.qbt.files[V2[:40]]], [0, 1])
 
     def test_the_last_file_takes_the_torrent_out_first_keeping_files(self):
         session = self.session()

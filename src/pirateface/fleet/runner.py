@@ -135,6 +135,10 @@ def run(args):
                 return _run_in(args, fleet_dir)
         except (DirectoryBusy, state.CheckpointLocked):
             continue
+        except OSError as e:
+            if not args.name_locked:
+                raise
+            sys.exit(f"error: could not lock the name {name}: {e}")
     sys.exit(f"error: {_busy(args, fleet_dir)}")
 
 

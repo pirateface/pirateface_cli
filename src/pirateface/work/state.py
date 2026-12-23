@@ -106,7 +106,10 @@ def lock_file(path):
             import msvcrt
 
             if os.fstat(fd).st_size == 0:
-                os.write(fd, b"\0")
+                try:
+                    os.write(fd, b"\0")
+                except PermissionError as error:  # another process made the file just now, and locked this byte first
+                    raise CheckpointLocked(f"could not acquire checkpoint lock at {path}") from error
             os.lseek(fd, 0, os.SEEK_SET)
             try:
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)

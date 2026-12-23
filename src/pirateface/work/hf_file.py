@@ -8,6 +8,7 @@ public."""
 import contextlib
 import enum
 import http.client
+import importlib.metadata
 import os
 import queue
 import re
@@ -27,6 +28,7 @@ FIRST_WAIT = 5.0  # how long the plain link may send nothing while Xet is still 
 LONG_WAIT = 60.0  # the same when it is the only way left, and for Hugging Face itself
 WINDOW = 60.0  # progress is config.MIN_RATE_BPS for this long, shared by the files read at the same time
 XET_REST = 3600.0  # after Xet failed, how long new files start with the plain link
+XET_VERSION = (1, 7)  # hf_xet 1.6 holds Python's global lock while it waits: a stall stops every thread and Ctrl-C
 XET_BUFFER = 64_000_000  # bytes hf_xet may hold for all files together; its default is several GB
 ATTEMPTS = 3  # for the check that a repo is public
 PUBLIC_CHECK_WAIT = 30.0  # the longest pause before asking again whether a repo is public: the job is leased meanwhile
@@ -85,8 +87,8 @@ class _Xet:
         """The session for auth_url, which names a repo and its revision."""
         import hf_xet
 
-        config = hf_xet.XetConfig()
         settings = {
+            "telemetry.enabled": False,
             "client.ac_initial_download_concurrency": connections,
             "client.ac_max_download_concurrency": connections,
             "reconstruction.min_prefetch_buffer": XET_BUFFER,
@@ -94,11 +96,9 @@ class _Xet:
             "reconstruction.download_buffer_perfile_size": XET_BUFFER,
             "reconstruction.download_buffer_limit": XET_BUFFER,
         }
-        if "telemetry.enabled" in config.keys():  # noqa: SIM118  # not in hf_xet 1.6; config has no "in"
-            settings["telemetry.enabled"] = False
         with self._lock:
             if self._auth_url != auth_url:
-                self._session = hf_xet.XetSession(config.with_config(settings))
+                self._session = hf_xet.XetSession(hf_xet.XetConfig().with_config(settings))
                 self._auth_url, self._group = auth_url, None
             return self._session
 
@@ -173,19 +173,26 @@ class _Xet:
 _xet = _Xet()
 
 
+def _usable_xet():
+    """Whether this machine has an hf_xet that can be imported and is known to be new enough."""
+    try:
+        import hf_xet  # noqa: F401
+
+        version = re.fullmatch(r"(\d+)\.(\d+)(\.\d+)*", importlib.metadata.version("hf-xet"))
+        return (int(version[1]), int(version[2])) >= XET_VERSION
+    except Exception:  # a broken install can raise anything, and the plain link needs none of it
+        return False
+
+
 def _xet_source(redirect, headers, host):
-    """What hf_xet needs to read the file a redirect stands for, or None when the file is not in Xet or this
-    machine has no hf_xet. headers may hold the token, so the address that takes them must be on host."""
+    """What hf_xet needs to read the file a redirect stands for, or None when the file is not in Xet, its size is
+    not known or this machine has no usable hf_xet. headers may hold the token, so the address that takes them must be on host."""
     link, digest = _XET_AUTH.search(redirect.get("Link") or ""), redirect.get("X-Xet-Hash")
-    if not (link and digest) or urllib.parse.urlsplit(link[1])[:2] != host:
+    if not (link and digest and redirect.get("X-Linked-Size")) or urllib.parse.urlsplit(link[1])[:2] != host:
         return None
     if os.environ.get("HF_HUB_DISABLE_XET", "").upper() in ("1", "ON", "YES", "TRUE"):
         return None
-    try:
-        import hf_xet  # noqa: F401
-    except ImportError:
-        return None
-    return digest, link[1], headers
+    return (digest, link[1], headers) if _usable_xet() else None
 
 
 _reading = set()  # the downloads running now
@@ -230,6 +237,8 @@ class Download:
             try:
                 for chunk in self._route():
                     self.at += len(chunk)
+                    if self.at > self.size:  # an answer that did not say its length
+                        raise WorkError(f"{self.path} is more than {self.size} bytes from Hugging Face.")
                     arrived = time.monotonic()
                     yield chunk
                     paused = time.monotonic() - arrived  # hashing and --max-download-rate: not Hugging Face's time
@@ -279,6 +288,7 @@ class Download:
                 e.close()
                 url = urllib.parse.urljoin(url, e.headers.get("Location"))
                 if urllib.parse.urlsplit(url)[:2] != host:
+                    self._check_size(int(e.headers.get("X-Linked-Size") or self.size))
                     self._link, self._source = url, _xet_source(e.headers, self.headers, host)
                     return None
         raise WorkError(f"{self.path}: Hugging Face redirected the download in a circle")
@@ -298,6 +308,9 @@ class Download:
             if answer.status != 206 or not match or int(match[1]) != self.at:
                 raise WorkError(f"{self.path}: Hugging Face would not serve the download from byte {self.at}")
             total = int(match[3])
+        self._check_size(total)
+
+    def _check_size(self, total):
         if total != self.size:
             raise WorkError(f"{self.path} is {total} bytes from Hugging Face, not {self.size}.")
 

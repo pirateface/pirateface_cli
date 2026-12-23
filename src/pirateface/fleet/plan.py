@@ -2,11 +2,15 @@
 individual files the network needs most inside the pledged budget, and which held files it may evict."""
 
 import json
+import re
+import time
 import urllib.error
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pirateface.client.api import request
 from pirateface.config import API
+
+_FILE_ROOT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 class Unavailable(Exception):
@@ -36,7 +40,8 @@ class Plan:
     budget_bytes: int
     allocated_bytes: int
     models: tuple
-    evict: tuple
+    evict: dict  # held files the site lets go: file root -> its seeder count
+    fetched: float = field(default_factory=time.time)
 
 
 def _number(entry, key):
@@ -56,6 +61,17 @@ def _parse_file(entry):
     )
 
 
+def _parse_evict(entries):
+    """{file root: seeder count} of the held files the plan lets go. An entry's infohash is not the torrent's. This
+    decides what is deleted, so an entry without a usable root and a count above zero names nothing."""
+    evict = {}
+    for entry in entries:
+        root, seeders = (entry.get("file_root"), entry.get("seeders")) if isinstance(entry, dict) else (None, None)
+        if isinstance(root, str) and _FILE_ROOT.fullmatch(root) and type(seeders) is int and seeders > 0:
+            evict[root] = seeders
+    return evict
+
+
 def _parse(body):
     if not isinstance(body, dict):
         raise Unavailable("the Smart Seeding plan's answer is not an object")
@@ -69,7 +85,7 @@ def _parse(body):
             )
             for model in body["models"]
         )
-        evict = tuple(str(entry) for entry in body.get("evict") or [])
+        evict = _parse_evict(body.get("evict") or [])
     except (KeyError, TypeError, ValueError) as e:
         raise Unavailable(f"the Smart Seeding plan's answer is malformed: {e}") from e
     return Plan(

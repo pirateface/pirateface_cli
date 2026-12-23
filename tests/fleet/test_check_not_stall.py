@@ -57,7 +57,7 @@ def _plan(*names):
         )
         for n in names
     )
-    return Plan(budget_bytes=10**6, allocated_bytes=10 * len(names), evict=(), models=models)
+    return Plan(budget_bytes=10**6, allocated_bytes=10 * len(names), evict={}, models=models)
 
 
 class CheckingIsNotStallTests(unittest.TestCase):

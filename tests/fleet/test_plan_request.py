@@ -36,7 +36,7 @@ PLAN = {
             ],
         }
     ],
-    "evict": ["c" * 64],
+    "evict": [{"file_root": "c" * 64, "seeders": 4}],
 }
 
 
@@ -106,7 +106,7 @@ class PlanRequest(unittest.TestCase):
         result, _ = self.request_plan(["a" * 64])
         self.assertEqual(result.budget_bytes, 1_000)
         self.assertEqual(result.allocated_bytes, 20)
-        self.assertEqual(result.evict, ("c" * 64,))
+        self.assertEqual(result.evict, {"c" * 64: 4})
         model = result.models[0]
         self.assertEqual((model.repo_id, model.infohash, model.reason), ("org/model", "a" * 40, "endangered"))
         self.assertEqual(model.files[0].path, "weights.bin")

@@ -19,7 +19,7 @@ class UndeletableFile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fleet = Path(directory)
             held = Store(fleet)
-            old = HeldFile("old.bin", "", "a" * 40, "o/old", "old", 10)
+            old = HeldFile("old.bin", "r", "a" * 40, "o/old", "old", 10, placed=0)
             file_path(fleet, old).parent.mkdir(parents=True)
             file_path(fleet, old).write_bytes(b"x" * 10)
             held.entries = [old]
@@ -27,7 +27,7 @@ class UndeletableFile(unittest.TestCase):
                 PlanModel(f"o/{name}", key * 40, "", (PlanFile(f"{name}.bin", "", size, 0, 0),))
                 for name, key, size in (("small", "b", 5), ("big", "c", 12))
             )
-            plan = Plan(20, 17, (small, big), (old.infohash,))
+            plan = Plan(20, 17, (small, big), {"r": 1})
             client = runner.Session(fleet)
 
             def fetch(model, files):

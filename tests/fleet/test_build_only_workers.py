@@ -51,7 +51,7 @@ class BuildOnlyWorkers(unittest.TestCase):
         ):
             self.enterContext(patch.object(target, name, value))
         # A node that runs when it should have been refused gets a Ctrl-C, instead of running for ever.
-        plans = chain(repeat(plan.Plan(1 << 30, 0, (), ()), 20), repeat(KeyboardInterrupt))
+        plans = chain(repeat(plan.Plan(1 << 30, 0, (), {}), 20), repeat(KeyboardInterrupt))
         self.plan = self.enterContext(patch.object(plan, "fetch", side_effect=plans))
         self.enterContext(patch.dict(os.environ, {"PIRATEFACE_KEY": "pfct_" + "0" * 32, "PF_NO_BLOCK_PROOFS": "1"}))
         self.jobs = []  # the queued models

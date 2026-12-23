@@ -121,10 +121,10 @@ class BuildOnlyWorkers(unittest.TestCase):
         return {path.name for path in self.cache.iterdir()}
 
     def test_build_needs_no_budget_and_downloads_and_keeps_nothing(self):
-        for command in ("seed", "smart-seed"):
-            with self.subTest(command=command):
+        for name in ("seed", "smart-seed"):
+            with self.subTest(command=name):
                 self.jobs, self.submitted = ["org/model"], []
-                self.assertEqual(self.pf(command, "--build"), 130)
+                self.assertEqual(self.pf(name, "--build"), 130)
                 self.assertEqual(self.submitted, ["org--model@abc123"])
                 self.plan.assert_not_called()  # the plan is what names downloads
                 self.assertEqual([path for path in self.cache.rglob("*") if path.stat().st_size > 10_000], [])

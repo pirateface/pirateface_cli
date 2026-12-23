@@ -67,7 +67,7 @@ This section fixes the root name and the torrent shape. Both are inside `info`, 
 
 Selection differs by flow:
 
-- **Staged (`package.stage`: `pf submit`, unlisted `pf seed`):** excludes any POSIX relative path matching `(^|/)(\.|__pycache__/|id_(rsa|dsa|ecdsa|ed25519)(?:[-_]sk)?)|\.(pem|key|ppk|p12|pfx|kdbx|incomplete|lock|part)$` case-insensitively (drops dotfiles and dot-directories such as `.gitattributes`, `.git/`, `.pad/`).
+- **Staged (`package.stage`: `pf submit`, unlisted `pf seed`):** excludes any POSIX relative path matching `(^|/)(\.|__pycache__/|id_rsa)|\.(pem|key|incomplete|lock|part)$` (drops dotfiles and dot-directories such as `.gitattributes`, `.git/`, `.pad/`).
 - **Unstaged (`hybrid.files_under`):** includes all files (including dotfiles), excluding only a top-level `.pad` directory.
 - **Work lease (`pf work`):** packs the leased file list minus the paths excluded by the staged filter.
 

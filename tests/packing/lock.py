@@ -30,13 +30,17 @@ import urllib.request
 from pathlib import Path
 
 CURRENT = "v1.1.json"  # the packing version pf must follow
+# The site publishes this file from main, so an edit is public at once. SHA-256 of its text without the one part that
+# may change, the version of pf in the User-Agent example (see USER_AGENT).
+SPEC_TEXT = ("docs/PACKING_SPEC.md", "c70584a406ee8cd3da2129a279d3b03de166b844cade7be1e64c592bf581eee9")
 THREADS = (1, 4)
+CONSENT = ("--include-key-files",)  # options of pf submit and pf seed; passed to a pf that has them
 REFUSAL = """\
 This change is refused: {what}
 
-A published packing version is frozen. The same files must always give the same infohash, or peers that hold the
+A published packing version is frozen; a rule change needs a new version number and the owner's OK. The same files must always give the same infohash, or peers that hold the
 same model end up in separate swarms. Do not update the expected values or the text of a published version.
-To change how pf packs, publish a new spec version in new files. That needs the approval of the project owner."""
+To change how pf packs, publish a new spec version in new files, and ask the project owner to approve the change."""
 
 
 # --- file contents -----------------------------------------------------------------------------------------------
@@ -152,8 +156,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 # --- running pf --------------------------------------------------------------------------------------------------
 
 
-def run_pf(pf, case, flow, threads):
-    """(the .torrent this flow of pf makes of the case or None, what pf printed)."""
+def run_pf(pf, case, flow, threads, consent):
+    """(the .torrent this flow of pf makes of the case or None, what pf printed). consent: options that make pf go on
+    where it would stop and ask the user."""
     with tempfile.TemporaryDirectory(prefix="packing-lock-") as tmp, Site(case) as site:
         root = Path(tmp)
         env = {
@@ -178,10 +183,20 @@ def run_pf(pf, case, flow, threads):
             write_files(case["files"], folder)
             revision = ["--revision", case["revision"]] if case["revision"] else []
             if flow == "submit":
-                command = ["submit", "--dry-run", "--repo", case["repo"], "--out", f"{tmp}/out/x", *revision, *hashing]
+                command = [
+                    "submit",
+                    "--dry-run",
+                    "--repo",
+                    case["repo"],
+                    "--out",
+                    f"{tmp}/out/x",
+                    *revision,
+                    *hashing,
+                    *consent,
+                ]
                 command.append(str(folder))
             else:  # stops for want of a torrent client, once the .torrent is written
-                command = ["seed", "-y", case["repo"], str(folder), *revision, *hashing]
+                command = ["seed", "-y", case["repo"], str(folder), *revision, *hashing, *consent]
         try:
             done = subprocess.run(
                 [pf, *command],
@@ -204,9 +219,11 @@ def run_pf(pf, case, flow, threads):
 def run_all(pf, cases):
     """{(case id, flow, threads): run_pf(...)}"""
     pf = str(Path(pf).absolute())
+    known = subprocess.run([pf, "submit", "--help"], check=True, capture_output=True, text=True).stdout
+    consent = [option for option in CONSENT if option in known]
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         runs = {
-            (case["id"], flow, threads): pool.submit(run_pf, pf, case, flow, threads)
+            (case["id"], flow, threads): pool.submit(run_pf, pf, case, flow, threads, consent)
             for case in sorted(cases, key=lambda c: -sum(f["size"] for f in c["files"]))  # the longest first
             for flow in case["flows"]
             for threads in THREADS
@@ -354,6 +371,11 @@ def only_user_agent(patch):
     return before == after
 
 
+def locked_text(text):
+    """True when this is the locked text of the spec, whatever version its User-Agent example names."""
+    return hashlib.sha256(USER_AGENT.sub("User-Agent: pirateface/", text).encode()).hexdigest() == SPEC_TEXT[1]
+
+
 def frozen_problems(files):
     """Why these changed files (as the GitHub API lists them) touch the lock or a published version, or []."""
     problems = []
@@ -395,6 +417,10 @@ def frozen(args):
         files = github(f"compare/{args.push}")["files"]
         complete = len(files) < 300  # GitHub lists no more than that
     problems = frozen_problems(files)
+    if args.checkout:
+        spec = Path(args.checkout, SPEC_TEXT[0])
+        if not (spec.is_file() and locked_text(spec.read_bytes().decode(errors="replace"))):
+            problems.append(f"{SPEC_TEXT[0]}: differs from the locked text of the published version")
     if not complete:
         problems.append("GitHub did not list every changed file, so this change cannot be checked")
     if problems:
@@ -435,6 +461,7 @@ def main():
     which = sub.add_mutually_exclusive_group(required=True)
     which.add_argument("--pull", type=int, help="number of a pull request")
     which.add_argument("--push", help="BEFORE...AFTER")
+    sub.add_argument("--checkout", help="folder with the changed code: also compares its spec with the locked text")
     sub.set_defaults(run=frozen)
     sub = commands.add_parser("make")
     sub.add_argument("--pf", required=True)

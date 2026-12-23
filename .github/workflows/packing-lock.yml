@@ -51,7 +51,7 @@ jobs:
           lock=base/tests/packing
           [ -d "$lock" ] || lock=new/tests/packing
           if [ -n "$PULL" ]; then
-            python3 -I "$lock/lock.py" frozen --pull "$PULL"
+            python3 -I "$lock/lock.py" frozen --checkout new --pull "$PULL"
           else
-            python3 -I "$lock/lock.py" frozen --push "$PUSH"
+            python3 -I "$lock/lock.py" frozen --checkout new --push "$PUSH"
           fi

@@ -211,7 +211,8 @@ class FakeQbt(QBittorrent):
                 if h in self.rows and a["deleteFiles"] == "true":
                     for entry in self.files[h]:
                         self.disk(h, entry).unlink(missing_ok=True)
-                self.rows.pop(h, None)
+                if row := self.rows.pop(h, None):  # its part file goes too, also when the files are kept
+                    Path(row["save_path"], f".{h}.parts").unlink(missing_ok=True)
         elif path == "torrents/recheck":
             for h in hashes:
                 self.rows[h]["state"] = "stalledUP"
@@ -527,6 +528,25 @@ class Trackers(Base):
         self.assertEqual([[self.MINE] in self.tiers(add["torrents"]) for add in (first, second)], [False, True])
         self.assertEqual([d["deleteFiles"] for d in self.qbt.calls("torrents/delete")], ["false"])
 
+    def test_a_torrent_added_again_keeps_the_bytes_of_pieces_shared_with_unselected_files(self):
+        self.answer = None
+        qbt = FakeQbt(prefs=self.on)
+        session = self.session(qbt)
+        (self.dir / NAME).mkdir(parents=True)
+        (self.dir / NAME / "a.bin").write_bytes(FILES["a.bin"])
+        held = _store([_held("a.bin")])
+        session.keep_seeding(held)
+        parts = self.dir / f".{next(iter(qbt.rows))}.parts"
+        parts.write_bytes(b"shared")
+        self.answer = self.MINE
+        with mock.patch.object(qbt, "add", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            session.keep_seeding(held)  # pf stops after qBittorrent removed the torrent
+        self.assertEqual(qbt.rows, {})
+        self.assertEqual([p.read_bytes() for p in self.dir.glob(".*.parts*")], [b"shared"])
+        self.session(qbt).keep_seeding(held)
+        self.assertEqual(len(qbt.rows), 1)
+        self.assertEqual({p: p.read_bytes() for p in self.dir.glob(".*.parts*")}, {parts: b"shared"})
+
     def test_without_a_terminal_the_global_announce_setting_is_left_alone(self):
         with mock.patch("sys.stdin.isatty", return_value=False):
             qbt = FakeQbt()
@@ -560,6 +580,17 @@ class KeepSeeding(Base):
         self.assertIn(theirs, self.qbt.rows)
         (delete,) = self.qbt.calls("torrents/delete")
         self.assertEqual(delete["deleteFiles"], "false")
+
+    def test_a_torrent_with_only_partial_files_stays_and_downloads_nothing_until_a_fetch(self):
+        session = self.session()
+        h = self.qbt.put(DATA, str(self.dir), tags=TAG, state="forcedDL")
+        self.held_on_disk("a.bin")
+        session.keep_seeding(_store([_held("a.bin", partial=True)]))
+        self.assertIn(h, self.qbt.rows)
+        self.assertEqual([e["priority"] for e in self.qbt.files[h]], [0, 0])
+        self.qbt.rows[h]["state"] = "error"
+        session.keep_seeding(_store([_held("a.bin", partial=True)]))
+        self.assertNotIn(h, self.qbt.rows)  # the next fetch adds it again
 
     def test_a_held_model_whose_check_fails_keeps_its_torrent(self):
         session = self.session()

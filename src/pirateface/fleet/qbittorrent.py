@@ -52,6 +52,7 @@ MIN_VERSION = (4, 5)  # stopCondition on torrents/add and torrents/export both a
 POLL_SECONDS = 1.0
 RECHECK_START = 10.0  # how long qBittorrent may take to show that a recheck began
 PROBE_SECONDS = 60.0  # how long the check that qBittorrent shares the directory may take
+PARTS_SECONDS = 30.0  # how long qBittorrent may take to delete the part file of a torrent it removed
 SEE_SECONDS = 10.0  # how long after its first bytes a file may take to show on disk
 CHECKING = ("checkingDL", "checkingUP", "checkingResumeData", "moving")
 BROKEN = ("error", "missingFiles")
@@ -258,6 +259,7 @@ class QBittorrentSession:
     Smart Seeding torrent and rebalanced as they come and go."""
 
     name = "qBittorrent"
+    retries_evictions = True  # its files may be open in qBittorrent for a moment; one pf may never delete is Unusable
 
     def __init__(self, fleet_dir, max_down=0, max_up=0, qbt=None):
         self.fleet_dir = Path(fleet_dir)
@@ -358,7 +360,8 @@ class QBittorrentSession:
     def keep_seeding(self, held):
         """Before each plan: every held file's torrent is in qBittorrent and running (re-added if it was removed,
         rechecked if it lost its files, started if stopped); a Smart Seeding torrent nothing is held of is removed
-        (its files stay); files no fetch is waiting on stop downloading; the upload cap is rebalanced."""
+        (its files stay), but one with only partial files keeps seeding what it has; files no fetch is waiting on stop
+        downloading; the upload cap is rebalanced."""
         self._ask_tracker()
         wanted = {}
         for entry in held.entries:
@@ -372,10 +375,18 @@ class QBittorrentSession:
                 self._keep(infohash, files, claimed)
             except (FetchError, OSError, RuntimeError, ValueError) as e:  # one model never stops the rest
                 print(f"[pirateface] smart-seed: could not keep {files[0].repo_id} seeding: {e}")
+        partial = {entry.infohash for entry in held.entries if entry.partial}
         for torrent in mine:
-            if torrent["hash"] not in claimed:
-                with contextlib.suppress(Exception):
-                    self.qbt.remove(torrent["hash"])
+            h = torrent["hash"]
+            if h in claimed:
+                continue
+            with contextlib.suppress(Exception):
+                # One in an error state is removed: the next fetch adds it again, which clears the error.
+                if torrent.get("state") not in BROKEN and any(_matches(torrent, infohash) for infohash in partial):
+                    claimed.add(h)
+                    self._stop_unfinished(h, self._files(h))
+                else:
+                    self.qbt.remove(h)
         for infohash in [k for k, handle in self.handles.items() if handle.hash not in claimed]:
             self.handles.pop(infohash, None)  # in place: --stats-dir reads this dict
         self._limit_uploads()
@@ -536,7 +547,7 @@ class QBittorrentSession:
                 )
             if not self._misplaced(torrent, model.infohash):
                 return torrent, self._name(torrent["hash"])
-            return self._add(model.repo_id, model.infohash, replacing=torrent["hash"])
+            return self._add(model.repo_id, model.infohash, replacing=torrent)
         return self._add(model.repo_id, model.infohash)
 
     def _drop(self, infohash, h):
@@ -551,7 +562,7 @@ class QBittorrentSession:
 
     def _add(self, repo_id, infohash, replacing=None):
         """Add the model's torrent stopped, with nothing downloaded yet. Its file list passes the same refusal every
-        download path uses before it is added. replacing: the id of its entry in qBittorrent, removed first (files
+        download path uses before it is added. replacing: its entry in qBittorrent, removed first (files
         kept). A model without a .torrent is skipped."""
         data = self._site_torrent(repo_id, infohash)
         if data is None:
@@ -563,13 +574,16 @@ class QBittorrentSession:
             raise FetchError(f"{repo_id}: {e}") from e
         hashes = lt.torrent_info(data).info_hashes()
         ids = [str(hashes.v1), str(hashes.v2), str(hashes.v2)[:40]]
+        folder = self._dir(infohash).resolve()
         if replacing:
-            self._drop(infohash, replacing)
+            if not self._misplaced(replacing, infohash):
+                self._keep_parts(folder)
+            self._drop(infohash, replacing["hash"])
             deadline = time.monotonic() + 10
             while self.qbt.find_by_hash(*ids) and time.monotonic() < deadline:  # removed in the background
                 time.sleep(0.2)
+        self._restore_parts(folder)
         options = {**ADD_OPTIONS, **({"dlLimit": self.max_down} if self.max_down else {})}
-        folder = self._dir(infohash).resolve()
         try:
             data = _with_trackers(data, self.mine)
             ids += self.qbt.add(data, folder, paused=True, stopped=True, options=options)
@@ -584,9 +598,40 @@ class QBittorrentSession:
             self._limit_uploads()
         except BaseException:
             with contextlib.suppress(Exception):
+                self._keep_parts(folder)
                 self._drop(infohash, h)
             raise
         return torrent, info[b"name"].decode()
+
+    @staticmethod
+    def _keep_parts(folder):
+        """Give the torrent's part file a second name before qBittorrent removes the torrent, and that file with it. It
+        holds the bytes of pieces shared with unselected files: without them a held file is no longer whole, and nobody
+        may be left to send them. A hard link takes no space and is there before the file goes, whatever stops pf."""
+        for parts in list(folder.glob(".*.parts")):
+            kept = parts.with_name(parts.name + ".kept")
+            kept.unlink(missing_ok=True)  # an older one: the file itself is still here
+            try:
+                os.link(parts, kept)
+            except OSError:  # a disk without hard links
+                try:
+                    shutil.copyfile(parts, kept)
+                except OSError:
+                    kept.unlink(missing_ok=True)
+                    raise
+
+    @staticmethod
+    def _restore_parts(folder):
+        """Before an add: the part file gets its name back, also one kept by a run that was stopped halfway."""
+        for kept in list(folder.glob(".*.parts.kept")):
+            parts = kept.with_suffix("")
+            deadline = time.monotonic() + PARTS_SECONDS
+            while parts.exists() and time.monotonic() < deadline:  # deleted in the background
+                time.sleep(0.1)
+            if parts.exists():
+                kept.unlink()
+            else:
+                kept.rename(parts)
 
     def _site_torrent(self, repo_id, infohash):
         """The .torrent of exactly this infohash: the one saved for a model built here, else the site's, else None."""
@@ -610,15 +655,14 @@ class QBittorrentSession:
             return  # the user's own copy of the torrent: theirs to run
         added = torrent is None or self._misplaced(torrent, infohash) or self._lacks_tracker(torrent, infohash)
         if added:
-            torrent, _ = self._add(files[0].repo_id, infohash, replacing=torrent and torrent["hash"])
+            torrent, _ = self._add(files[0].repo_id, infohash, replacing=torrent)
         h = torrent["hash"]
         claimed.add(h)
         held_paths = {entry.path for entry in files}
         listed = self._files(h)
         # Held files are wanted (a recheck that finds one damaged repairs it); unfinished others are not:
         # they are the leftovers of a fetch pf stopped looking at, and no budget counts them.
-        idle = [e for e in listed if not _named(e, held_paths) and e.get("progress", 0) < 1 and e.get("priority", 1)]
-        self._priority(h, [e["index"] for e in idle], 0)
+        self._stop_unfinished(h, [e for e in listed if not _named(e, held_paths)])
         if added:
             self._priority(h, [e["index"] for e in listed if _named(e, held_paths)], 1)
             print(f"[pirateface] smart-seed: added {files[0].repo_id} to qBittorrent; it checks the held files")
@@ -642,6 +686,9 @@ class QBittorrentSession:
         ids = "|".join(str(i) for i in sorted(set(indices)))
         if ids:
             self.qbt.call("torrents/filePrio", {"hash": h, "id": ids, "priority": priority})
+
+    def _stop_unfinished(self, h, entries):
+        self._priority(h, [e["index"] for e in entries if e.get("progress", 0) < 1 and e.get("priority", 1)], 0)
 
     def _run(self, h):
         """Start in forced mode: qBittorrent's queue limits never hold a Smart Seeding torrent back."""

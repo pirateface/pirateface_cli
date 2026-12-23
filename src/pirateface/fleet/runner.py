@@ -58,6 +58,7 @@ class Session:
     pf runs. fleet/qbittorrent.py has the same calls for qBittorrent. handles maps each infohash to its open handle."""
 
     name = "pf's own BitTorrent session"
+    retries_evictions = False  # a file that cannot be deleted leaves the manifest; the next plan goes on without it
 
     def __init__(self, fleet_dir):
         self.fleet_dir = fleet_dir
@@ -405,11 +406,14 @@ def _evict(entry, fleet_dir, held, client):
     """Delete one held file the plan named for eviction -- only files this command placed, only inside
     the Smart Seeding directory -- and stop seeding the torrent when its last file is gone."""
     last = not any(other.infohash == entry.infohash for other in held.entries if other is not entry)
+    if not client.retries_evictions:
+        held.entries.remove(entry)
     with client.dropping(entry, last):
         if on_disk(fleet_dir, entry):
             file_path(fleet_dir, entry).unlink()
             print(f"[pirateface] smart-seed: evicted {entry.repo_id} {entry.path} ({ui.gb(entry.size_bytes)})")
-    held.entries.remove(entry)  # only now: a file that could not be deleted still takes its space
+    if client.retries_evictions:
+        held.entries.remove(entry)
 
 
 def _record_fetched(held, model, name, placed, partials):

@@ -177,7 +177,8 @@ def file_path(fleet_dir, entry):
     return torrent_dir(fleet_dir, entry.infohash) / entry.torrent_name / entry.path
 
 
-_LIBTORRENT_PART_FILE = re.compile(r"\.[0-9a-f]{40,64}\.parts")
+# .kept: the second name fleet/qbittorrent.py gives it while qBittorrent removes and re-adds the torrent
+_LIBTORRENT_PART_FILE = re.compile(r"\.[0-9a-f]{40,64}\.parts(\.kept)?")
 _MANIFEST_TEMP = re.compile(r"\.[0-9a-f]{32}\.part")  # write_bytes' temp file for the manifest
 
 

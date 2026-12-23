@@ -37,10 +37,14 @@ class Quiet(http.server.ThreadingHTTPServer):
 
 
 class Hub(http.server.BaseHTTPRequestHandler):
-    """Redirects every request to the CDN link."""
+    """Redirects every request to the CDN link, after the (seconds, status) answers in failures."""
 
     def do_GET(self):
         self.server.seen.append(self.headers["Authorization"])
+        if self.server.failures:
+            seconds, status = self.server.failures.pop(0)
+            self.server.released.wait(seconds)
+            return self.send_error(status)
         self.send_response(302)
         self.send_header("Location", f"{self.server.link}?signature={len(self.server.seen)}")
         self.send_header("Content-Length", "0")
@@ -134,7 +138,7 @@ class HangingCdn(unittest.TestCase):
 
     def serve(self, address, handler):
         server = Quiet(address, handler)
-        server.seen, server.released = [], self.released
+        server.seen, server.released, server.failures = [], self.released, []
         if handler is Address:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(CERTIFICATE)
@@ -291,6 +295,31 @@ class HangingCdn(unittest.TestCase):
         with self.assertRaisesRegex(source._Refused, "403"):
             self.read()
         self.assertEqual(len(self.hub.seen), 2)
+
+    def test_a_hang_at_hugging_face_itself_ends_after_the_attempts(self):
+        (working,) = self.cdn("works")
+        self.hub.failures = [(10, 504)] * 5
+        started = time.monotonic()
+        with self.assertRaisesRegex(WorkUnreachable, "could not open f on Hugging Face"):
+            self.read()
+        self.assertLess(time.monotonic() - started, source.ATTEMPTS * source.TIMEOUT + 2)
+        self.assertEqual((len(self.hub.seen), len(working.seen)), (source.ATTEMPTS, 0))
+
+    def test_a_server_error_does_not_mark_the_address(self):
+        failing, other = self.cdn("works", "works")
+        failing.refusals = {"/file?signature=1": [500], "/file?signature=2": [502]}
+        self.assertNotIn(LINE, self.read())
+        self.assertEqual((len(failing.seen), len(other.seen)), (7, 0))
+
+    def test_slow_server_errors_and_hangs_together_use_up_the_attempts(self):
+        hanging, failing = self.cdn("hangs", "works")
+        failing.refusals = {f"/file?signature={n}": [504] for n in range(1, 9)}
+        self.hub.failures = [(2 * WAIT, 504)]
+        self.dial()
+        with self.assertRaisesRegex(WorkUnreachable, "504"):
+            self.read()
+        self.assertEqual(len(self.hub.seen), source.ATTEMPTS)
+        self.assertEqual((len(hanging.seen), len(failing.seen)), (1, 2))
 
     def test_an_address_that_recovers_is_used_again(self):
         first, second = self.cdn("hangs", "works")

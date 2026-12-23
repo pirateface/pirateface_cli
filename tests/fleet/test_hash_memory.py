@@ -1,6 +1,7 @@
 """#419: a .torrent without `piece layers` made libtorrent build the hash trees of every file, wanted or not."""
 
 import contextlib
+import ctypes
 import hashlib
 import os
 import time
@@ -233,3 +234,8 @@ class MemoryOfTheProcess(unittest.TestCase):
         self.assertGreater(hash_trees._memory() - before, 150 << 20)
         del block
         self.assertLess(hash_trees._memory() - before, 50 << 20)
+
+    def test_a_system_that_does_not_say_gives_0(self):
+        no_library = mock.patch.object(ctypes, "CDLL", side_effect=OSError)
+        with mock.patch.object(hash_trees.sys, "platform", "darwin"), no_library:
+            self.assertEqual(hash_trees._memory(), 0)

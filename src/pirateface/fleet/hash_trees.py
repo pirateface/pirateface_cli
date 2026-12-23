@@ -42,8 +42,9 @@ def _memory():
             process = ctypes.c_void_p(kernel32.GetCurrentProcess())
             return sizes[9] if kernel32.K32GetProcessMemoryInfo(process, sizes, ctypes.sizeof(sizes)) else 0
         if sys.platform == "darwin":
-            usage = (ctypes.c_uint64 * 12)()  # rusage_info_v0; ri_phys_footprint follows a uuid and 7 numbers
-            return usage[9] if not ctypes.CDLL(None).proc_pid_rusage(os.getpid(), 0, usage) else 0
+            sizes = (ctypes.c_size_t * 4)()  # malloc_statistics_t; size_in_use, since macOS keeps what is freed
+            ctypes.CDLL(None).malloc_zone_statistics(None, sizes)
+            return sizes[1]
         resident, shared = Path("/proc/self/statm").read_text().split()[1:3]
         return (int(resident) - int(shared)) * os.sysconf("SC_PAGE_SIZE")
     return 0

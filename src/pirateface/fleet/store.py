@@ -86,6 +86,7 @@ class HeldFile:
 class Store:
     fleet_dir: Path
     entries: list = field(default_factory=list)
+    queued: list = field(default_factory=list)  # the fetch jobs this cycle has not finished; never saved
 
     def load(self):
         """The manifest's entries; an empty Smart Seeding directory holds nothing."""

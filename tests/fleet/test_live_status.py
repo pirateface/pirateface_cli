@@ -38,7 +38,7 @@ class Seeder:
             self.ours, terminal = os.openpty()
             test.addCleanup(os.close, self.ours)
             test.addCleanup(os.close, terminal)
-            self.screen = Screen(columns)
+            self.screen, self.output = Screen(columns), ""
             self.set_columns(columns)
         self.pf = site.pf_seed("--budget", budget, terminal=terminal, environ=environ, **options)
         test.addCleanup(self.pf.wait)
@@ -67,7 +67,9 @@ class Seeder:
         while not all(re.search(pattern, self.screen.text()) for pattern in patterns):
             self.test.assertLess(time.monotonic(), deadline, f"no {patterns} in:\n{self.screen.text()}")
             if select.select([self.ours], [], [], 0.1)[0]:
-                self.screen.feed(os.read(self.ours, 65536).decode())
+                output = os.read(self.ours, 65536).decode()
+                self.output += output
+                self.screen.feed(output)
         return self.screen.text()
 
 
@@ -97,10 +99,10 @@ class OnATerminal(unittest.TestCase):
     def test_downloads_are_drawn_below_and_the_web_seed_is_no_peer(self):
         files = {f"org/{name}": {f"{name}.bin": os.urandom(20 * MB), "x": b"x"} for name in ("one", "two")}
         site = LocalSite(self, files, slow=dict.fromkeys(files, 2 * MB))
-        shown = Seeder(self, columns=100, site=site).see(
-            r"model-0 .* MB/s\n(.*\n)*model-1 .* [1-9][\d.]* MB/s", "peers? connected"
-        )
+        seeder = Seeder(self, columns=100, site=site)
+        shown = seeder.see(r"model-0 .* MB/s\n(.*\n)*model-1 .* [1-9][\d.]* MB/s", "peers? connected")
         self.assertIn("0 peers connected", shown)
+        self.assertNotRegex(seeder.output, r"[1-9]\d* peers? connected")  # nor before the first bytes came
         self.assertEqual(shown.count("files ·"), 2, shown)
 
     def test_small_downloads_that_fill_the_budget_end_in_a_calm_state(self):

@@ -10,11 +10,14 @@ import threading
 import time
 from pathlib import Path
 
+import libtorrent as lt
+
 from pirateface import ui
 from pirateface.magnet import _CHECKING
 
 LOOK_SECONDS = 1
 PLAIN_SECONDS = 10 * 60
+_DOWNLOADING = (lt.torrent_status.downloading, lt.torrent_status.downloading_metadata)
 MODELS = 3  # the busiest ones are named
 
 
@@ -36,17 +39,19 @@ class Status:
 
     def look(self):
         self.row, self.pulling = self.stats.snapshot(), {}
-        self.connected = self.row["peers"]
+        self.connected = 0
         for torrent in self.row["torrents"]:
-            if not (torrent["upload_Bps"] or torrent["download_Bps"]):
+            state = self.stats.statuses[torrent["infohash"]].state
+            if not (torrent["upload_Bps"] or torrent["download_Bps"] or state in _DOWNLOADING):
+                self.connected += torrent["peers"]
                 continue  # asking for the peers costs more than all the rest
             with contextlib.suppress(Exception):  # removed meanwhile
                 peers = self.stats.handles[torrent["infohash"]].get_peer_info()
-                self.connected -= sum(peer.connection_type != peer.standard_bittorrent for peer in peers)  # web seeds
+                # A web seed is no peer.
+                self.connected += sum(peer.connection_type == peer.standard_bittorrent for peer in peers)
                 self.leechers |= {peer.ip[0] for peer in peers if peer.total_upload}
                 if now := {peer.ip[0] for peer in peers if peer.payload_up_speed and not peer.flags & peer.seed}:
                     self.pulling[torrent["infohash"]] = now
-        self.connected = max(self.connected, 0)  # a web seed may have come between the two looks
         if self.row["uploaded_bytes"] > self.sent:
             self.sent, self.last_upload = self.row["uploaded_bytes"], time.monotonic()
 

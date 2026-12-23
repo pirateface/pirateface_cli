@@ -194,17 +194,19 @@ def _incomplete(cause, folder, states, checking):
     return error
 
 
-def fetch_model(model, files, fleet_dir, handles):
+def fetch_model(model, files, fleet_dir, handles, started=lambda name, files: None):
     """Download the model's selected files into the Smart Seeding directory; the shared session seeds them from
     there. `handles` maps infohash to the open handle, so several models on one swarm share it. Returns
     (the torrent's folder name under the Smart Seeding directory, the files placed). Raises FetchError when this
     cycle cannot get every byte; files already on disk from an earlier attempt are re-checked by
-    libtorrent, not rewritten, and a mid-download failure carries the files that did arrive."""
+    libtorrent, not rewritten, and a mid-download failure carries the files that did arrive.
+    started(folder name, files) is called before any of their bytes are written."""
     h, created = _open_handle(model, fleet_dir, handles)
     _wait_for_metadata(model, h, created, handles)
     ti = h.torrent_file()
     _refuse_unsafe(model, h, ti, handles)
     pairs = _match_plan_files(model, files, lambda path: _file_index(ti, path))
+    started(ti.name(), [file for file, _ in pairs])
     indices, total = _prioritise(model, h, ti, pairs)
     try:
         _wait_download(

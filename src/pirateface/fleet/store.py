@@ -10,7 +10,7 @@ import contextlib
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from pirateface._internal.atomic import write_bytes
@@ -78,6 +78,7 @@ class HeldFile:
     torrent_name: str  # the folder the torrent writes under the Smart Seeding directory
     size_bytes: int
     partial: bool = False  # True when the file is only partly on disk: size_bytes is the actual on-disk size
+    full_bytes: int = 0  # its whole size while pf still wants to finish it, whatever later plans name
 
 
 @dataclass
@@ -92,8 +93,13 @@ class Store:
             return
         try:
             body = json.loads(manifest.read_text())
-            self.entries = [HeldFile(**entry) for entry in body["entries"]]
-        except (OSError, ValueError, KeyError, TypeError) as e:
+            # Beside the entries, not in them: pf 0.3.14 and older refuse an entry with a key they do not know.
+            unfinished = body.get("unfinished", {})
+            self.entries = [
+                HeldFile(**{"full_bytes": unfinished.get(f"{entry['infohash']}/{entry['path']}", 0), **entry})
+                for entry in body["entries"]
+            ]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             raise StoreError(f"could not read the Smart Seeding directory's manifest ({manifest}): {e}") from e
         self._migrate()
 
@@ -117,9 +123,11 @@ class Store:
             print(f"[pirateface] smart-seed: moved {moved} held files into per-torrent folders")
 
     def save(self):
+        entries = [asdict(entry) for entry in self.entries]
+        full = {f"{entry['infohash']}/{entry['path']}": entry.pop("full_bytes") for entry in entries}
+        unfinished = {key: size for key, size in full.items() if size}
         write_bytes(
-            self.fleet_dir / MANIFEST,
-            json.dumps({"entries": [entry.__dict__ for entry in self.entries]}, indent=1).encode(),
+            self.fleet_dir / MANIFEST, json.dumps({"entries": entries, "unfinished": unfinished}, indent=1).encode()
         )
 
     def held_roots(self):
@@ -171,6 +179,14 @@ def allocated_bytes(path):
     st = Path(path).stat()
     blocks = getattr(st, "st_blocks", None)
     return st.st_size if blocks is None else min(st.st_size, blocks * 512)
+
+
+def disk_bytes(fleet_dir, entry):
+    """What a held file takes on disk now. A partial one grows after it was recorded."""
+    if entry.partial:
+        with contextlib.suppress(OSError):
+            return allocated_bytes(file_path(fleet_dir, entry))
+    return entry.size_bytes
 
 
 def file_path(fleet_dir, entry):
@@ -249,15 +265,4 @@ def occupied_bytes(fleet_dir, entries):
     plus every file no entry names, at its allocated size. Unrecorded files take real disk; leaving them
     out let plans pack past the pledge."""
     total = sum(allocated_bytes(path) for path in _files_not_held(fleet_dir, entries))
-    for entry in entries:
-        if not on_disk(fleet_dir, entry):
-            continue
-        if entry.partial:
-            # A partial entry records the size at record time; count what is on disk now.
-            try:
-                total += allocated_bytes(file_path(fleet_dir, entry))
-            except OSError:
-                total += entry.size_bytes
-        else:
-            total += entry.size_bytes
-    return total
+    return total + sum(disk_bytes(fleet_dir, entry) for entry in entries if on_disk(fleet_dir, entry))

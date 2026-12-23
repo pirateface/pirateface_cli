@@ -278,7 +278,7 @@ class QBittorrentSession:
 
     # -- the client calls ------------------------------------------------------------------------------------
 
-    def fetch(self, model, files):
+    def fetch(self, model, files, started=lambda name, files: None):
         """Download the model's selected files into the Smart Seeding directory, as download.fetch_model does
         in pf's own session. Returns (the torrent's folder name, the files placed); raises FetchError carrying
         torrent_name, placed and partials when this cycle cannot get every byte."""
@@ -287,6 +287,7 @@ class QBittorrentSession:
         h, folder = torrent["hash"], self._dir(model.infohash) / name
         by_path = _by_path(self._files(h))
         pairs = _match_plan_files(model, files, by_path.get)
+        started(name, [file for file, _ in pairs])
         wanted = {entry["index"] for _, entry in pairs}
         # Files of this torrent already complete keep their priority; anything else unfinished is not wanted.
         idle = [e["index"] for e in by_path.values() if e["index"] not in wanted and not _whole(e)]

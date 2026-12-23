@@ -2,8 +2,8 @@
 operator chooses at startup whether they are deleted or kept for repair; no answer keeps them."""
 
 import json
+import os
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -148,13 +148,19 @@ class HandleUnrecordedTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _run(self, mode, tty=True, answer=""):
-        with (
-            mock.patch.object(runner.sys.stdin, "isatty", return_value=tty),
-            mock.patch.object(runner, "input", create=True, return_value=answer) as asked,
-        ):
+    def _run(self, mode, tty=True, answer="\n"):
+        """answer: what the operator types; "" closes stdin, None is an operator who never comes back."""
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        os.write(writer, (answer or "").encode())
+        if answer is None:
+            self.addCleanup(os.close, writer)
+        else:
+            os.close(writer)
+        stdin = mock.Mock(**{"isatty.return_value": tty, "fileno.return_value": reader})
+        with mock.patch.object(runner.sys, "stdin", stdin):
             runner._handle_unrecorded(self.fleet, self.held, mode)
-        return asked
+        return stdin.fileno  # called when pf reads an answer
 
     def test_delete(self):
         asked = self._run("delete")
@@ -167,12 +173,12 @@ class HandleUnrecordedTests(unittest.TestCase):
         self.assertTrue(self.leftover.exists())
 
     def test_ask_enter_deletes(self):
-        asked = self._run("ask", answer="")
+        asked = self._run("ask", answer="\n")
         asked.assert_called_once()
         self.assertFalse(self.leftover.exists())
 
     def test_ask_no_keeps(self):
-        self._run("ask", answer="n")
+        self._run("ask", answer="n\n")
         self.assertTrue(self.leftover.exists())
 
     def test_ask_without_terminal_keeps(self):
@@ -182,30 +188,15 @@ class HandleUnrecordedTests(unittest.TestCase):
         self.assertIn("--unrecorded delete", " ".join(str(a) for a in self.printed))
 
     def test_ask_unanswered_keeps_after_timeout(self):
-        answered = threading.Event()
-
-        def never(_prompt):
-            answered.wait(5)  # an operator who never comes back; released at cleanup
-            return "y"
-
-        self.addCleanup(answered.set)
-        with (
-            mock.patch.object(runner, "ASK_SECONDS", 0.2),
-            mock.patch.object(runner.sys.stdin, "isatty", return_value=True),
-            mock.patch.object(runner, "input", create=True, side_effect=never),
-        ):
+        with mock.patch.object(runner, "ASK_SECONDS", 0.2):
             started = time.monotonic()
-            runner._handle_unrecorded(self.fleet, self.held, "ask")
+            self._run("ask", answer=None)
             self.assertLess(time.monotonic() - started, 2)
         self.assertTrue(self.leftover.exists())
         self.assertIn("no answer in 0.2 s; kept them", " ".join(str(a) for a in self.printed))
 
     def test_ask_stdin_closed_keeps(self):
-        with (
-            mock.patch.object(runner.sys.stdin, "isatty", return_value=True),
-            mock.patch.object(runner, "input", create=True, side_effect=EOFError),
-        ):
-            runner._handle_unrecorded(self.fleet, self.held, "ask")
+        self._run("ask", answer="")
         self.assertTrue(self.leftover.exists())
 
     def test_nothing_unrecorded_says_nothing(self):

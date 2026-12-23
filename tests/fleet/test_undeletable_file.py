@@ -30,7 +30,7 @@ class UndeletableFile(unittest.TestCase):
             plan = Plan(20, 17, (small, big), (old.infohash,))
             client = runner.Session(fleet)
 
-            def fetch(model, files):
+            def fetch(model, files, started):
                 file_path(fleet, HeldFile(files[0].path, "", model.infohash, "", "m", 0)).parent.mkdir(parents=True)
                 (fleet / model.infohash / "m" / files[0].path).write_bytes(b"y" * files[0].size_bytes)
                 return "m", files

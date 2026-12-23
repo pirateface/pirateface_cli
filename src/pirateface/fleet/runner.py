@@ -5,6 +5,7 @@ keeps every file it holds and deletes nothing when a fetch fails."""
 
 import contextlib
 import dataclasses
+import os
 import random
 import re
 import sys
@@ -18,10 +19,11 @@ import libtorrent as lt
 from pirateface import config, ui
 from pirateface._internal.key import KEY_FILE, read_key
 from pirateface.client.files import Unsafe, _relative, files_in
-from pirateface.client.torrent.session import _get_session
+from pirateface.client.torrent.session import _get_session, goodbye
 from pirateface.fleet import account, apply, heartbeat, plan
 from pirateface.fleet.download import FetchError, Unusable, _torrent_params, fetch_model
 from pirateface.fleet.node import node_id
+from pirateface.fleet.plan import PlanFile, PlanModel
 from pirateface.fleet.rates import RateSnapshot
 from pirateface.fleet.stats import reporting
 from pirateface.fleet.store import (
@@ -32,8 +34,10 @@ from pirateface.fleet.store import (
     StoreError,
     allocated_bytes,
     built_here,
+    disk_bytes,
     file_path,
     lock,
+    occupied_bytes,
     on_disk,
     remove_unrecorded,
     torrent_dir,
@@ -71,9 +75,9 @@ class Session:
     def keep_seeding(self, held):
         """Before each plan is applied: nothing to do, no one else changes this session's torrents."""
 
-    def fetch(self, model, files):
-        """(the torrent's folder name, the files placed), or FetchError."""
-        return fetch_model(model, files, self.fleet_dir, self.handles)
+    def fetch(self, model, files, started):
+        """(the torrent's folder name, the files placed), or FetchError. started: see fetch_model."""
+        return fetch_model(model, files, self.fleet_dir, self.handles, started)
 
     @contextlib.contextmanager
     def dropping(self, entry, last):
@@ -90,7 +94,7 @@ class Session:
         handle = self.handles.pop(infohash, None)
         if handle is not None:
             with contextlib.suppress(Exception):
-                _get_session().remove_torrent(handle)
+                _get_session().remove_torrent(handle, lt.session.delete_partfile)
 
 
 def client_of(args, fleet_dir):
@@ -198,6 +202,9 @@ def _run_in(args, fleet_dir):
         if args.name_locked:
             print(f"[pirateface] smart-seed: worker {args.name} uses its own folder, {fleet_dir}")
         _run_locked(args, fleet_dir)
+    except KeyboardInterrupt:
+        goodbye()
+        raise
     except (Unusable, LoginRefused) as e:
         sys.exit(f"error: {e}")
     except OSError as e:
@@ -236,6 +243,10 @@ def _run_locked(args, fleet_dir):
 
 def _seed(args, fleet_dir, held, client, stats, node, name, builder):
     client.resume(held)
+    kept = [entry for entry in held.entries if not entry.partial]
+    if kept:
+        print(f"[pirateface] smart-seed: checking the {_count(kept)} kept from the last run, to seed them again")
+        threading.Thread(target=_say_seeding, args=(kept, held, client.handles), daemon=True).start()
     plan_box = {}
     live = RateSnapshot(client.handles, plan_box)
     heartbeat.send(args.budget, held.entries, live, node, name)  # the first beat, before the first plan
@@ -258,11 +269,51 @@ def _seed(args, fleet_dir, held, client, stats, node, name, builder):
         [
             ("smart-seed", "pledged " + ui.gb(args.budget) + f" in {fleet_dir}"),
             ("plan", f"{len(current.models)} models, {ui.gb(current.allocated_bytes)} allocated"),
-            ("holding", f"{len(held.entries)} files"),
+            ("holding", _count(kept)),
+            ("to finish", _count(unfinished) if (unfinished := _unfinished(held)) else None),
             ("client", client.name),
         ]
     )
     _loop(args, fleet_dir, held, current, client, live, plan_box, stats, node, name, builder)
+
+
+def _count(entries):
+    return f"{len(entries)} file{'' if len(entries) == 1 else 's'} ({ui.gb(sum(e.full_bytes or e.size_bytes for e in entries))})"
+
+
+def _say_seeding(kept, held, handles):
+    """Say once that the kept files are seeded, when the client has checked them all."""
+    checked = {}
+    while waiting := {entry.infohash for entry in kept} & handles.keys() - checked.keys():
+        time.sleep(2)
+        for infohash in waiting:
+            if files := _checked(handles.get(infohash)):
+                checked[infohash] = files
+    whole = [entry for entry in kept if entry in held.entries and checked.get(entry.infohash, {}).get(entry.path)]
+    if whole:
+        print(f"[pirateface] smart-seed: seeding the {_count(whole)} kept from the last run", flush=True)
+
+
+def _unfinished(held):
+    return [entry for entry in held.entries if entry.partial and entry.full_bytes]
+
+
+def _finish_first(current, held):
+    """The plan with the downloads that a stop cut short in front, also those it does not name: it changes at every
+    request, and what was fetched already must not be lost to that."""
+    named = {(model.infohash, file.path): file for model in current.models for file in model.files}
+    first, keys = {}, set()
+    for entry in _unfinished(held):
+        key = entry.infohash, entry.path
+        keys.add(key)
+        file = named.get(key) or PlanFile(entry.path, entry.file_root, entry.full_bytes, 0, 0)
+        first.setdefault(entry.infohash, (entry.repo_id, []))[1].append(file)
+    models = [PlanModel(repo_id, infohash, "unfinished", tuple(files)) for infohash, (repo_id, files) in first.items()]
+    for model in current.models:
+        files = tuple(file for file in model.files if (model.infohash, file.path) not in keys)
+        if files:
+            models.append(dataclasses.replace(model, files=files))
+    return dataclasses.replace(current, models=tuple(models))
 
 
 def _loop(args, fleet_dir, held, current, client, live, plan_box, stats, node, name, builder):
@@ -270,6 +321,7 @@ def _loop(args, fleet_dir, held, current, client, live, plan_box, stats, node, n
     wait = builder.wait if builder else time.sleep
     while True:
         try:
+            plan_box["plan"] = current = _finish_first(current, held)  # the next beat sees what is in flight
             _apply(args.budget, current, fleet_dir, held, client, stats, builder.reserve() if builder else 0)
             if stats:
                 stats.phase("refreshing")
@@ -322,9 +374,22 @@ def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0
             stats.phase("fetching")
         _fetch(job, held, client, stats)
         held.save()  # a fetch can take hours: a restart must not lose what earlier ones placed
-    for repo_id, path, why in decision.skipped:
-        print(f"[pirateface] smart-seed: skipped {ui.printable(f'{repo_id} {path}')}: {why}")
+    if decision.skipped:
+        _say_full(budget_bytes, fleet_dir, held, len(decision.skipped), reserve)
     held.save()
+
+
+def _say_full(budget_bytes, fleet_dir, held, count, reserve):
+    """One line for the wanted files that do not fit, said again only when it changes."""
+    left = ui.gb(max(budget_bytes - occupied_bytes(fleet_dir, held.entries), 0))
+    kept = [entry for entry in held.entries if not entry.partial]
+    line = f"the budget is full: {count} more wanted file{' does' if count == 1 else 's do'} not fit in the {left} left"
+    if reserve:
+        line += ", part of which is held for models built here"
+    if kept:
+        line += f". The {_count(kept)} held here go{'es' if len(kept) == 1 else ''} on seeding"
+    if ui.once(line):
+        print(f"[pirateface] smart-seed: {line}. A bigger --budget makes room")
 
 
 def _ask(prompt, timeout):
@@ -334,9 +399,12 @@ def _ask(prompt, timeout):
     box = {}
 
     def read():
-        with contextlib.suppress(EOFError, OSError):
-            box["answer"] = input(prompt)
+        # Not input(): it holds a lock that Python waits for when it exits, so Ctrl-C here would hang pf.
+        with contextlib.suppress(OSError):
+            if line := os.read(sys.stdin.fileno(), 1024):
+                box["answer"] = line.decode(errors="replace").strip()
 
+    print(prompt, end="", flush=True)
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
     reader.join(timeout)
@@ -407,9 +475,9 @@ def _resume_held(fleet_dir, held, handles):
     checks the files on disk and seeds what verifies."""
     repos = {}
     for entry in held.entries:
-        if not entry.partial and entry.infohash not in handles and on_disk(fleet_dir, entry):
+        # One that a stop cut short is seeded too, as far as it goes. One that stalled waits for a plan to name it.
+        if (not entry.partial or entry.full_bytes) and entry.infohash not in handles and on_disk(fleet_dir, entry):
             repos.setdefault(entry.infohash, entry.repo_id)
-    added = 0
     for infohash, repo_id in repos.items():
         try:
             atp = _torrent_params(
@@ -429,9 +497,6 @@ def _resume_held(fleet_dir, held, handles):
         atp.flags |= lt.torrent_flags.default_dont_download
         h = _get_session().add_torrent(atp)
         handles[infohash] = h
-        added += 1
-    if added:
-        print(f"[pirateface] smart-seed: re-added {added} held torrents; libtorrent is checking their files")
 
 
 def _file_indexes(ti):
@@ -457,10 +522,15 @@ def _checked(handle):
 
 def _demote_unverified(fleet_dir, held, handles):
     """Held files whose torrent finished its check without every byte of the file verified become partials, so
-    the heartbeat and the plan stop counting them as held until they are whole again."""
+    the heartbeat and the plan stop counting them as held until they are whole again. The other way round, a file that
+    arrived whole before a stop cut its model's download short is held from now on."""
     kept, checked = [], {infohash: _checked(h) for infohash, h in handles.items()}
     for entry in held.entries:
-        short = not entry.partial and checked.get(entry.infohash, {}).get(entry.path) is False
+        whole = checked.get(entry.infohash, {}).get(entry.path)
+        if entry.partial and whole and on_disk(fleet_dir, entry):
+            size = file_path(fleet_dir, entry).stat().st_size
+            entry = dataclasses.replace(entry, partial=False, size_bytes=size, full_bytes=0)
+        short = not entry.partial and whole is False
         try:
             size = allocated_bytes(file_path(fleet_dir, entry)) if short else 0
         except OSError:  # a file gone: the prune on the next cycle handles it
@@ -477,17 +547,24 @@ def _evict(entry, fleet_dir, held, client):
         # Before the delete: a file that cannot be deleted is not tried again in every cycle, which would stop all
         # downloads. It still counts against the budget. After dropping began: a client that is away loses no entry.
         held.entries.remove(entry)
+        size = disk_bytes(fleet_dir, entry)
         if on_disk(fleet_dir, entry):
             client.delete(file_path(fleet_dir, entry))
             what = ui.printable(f"{entry.repo_id} {entry.path}")
-            print(f"[pirateface] smart-seed: evicted {what} ({ui.gb(entry.size_bytes)})")
+            print(f"[pirateface] smart-seed: evicted {what} ({ui.gb(size)})")
+    if last:  # pieces it shared with files that were not wanted: of no use now, and they count against the budget
+        for path in torrent_dir(fleet_dir, entry.infohash).glob(".*.parts"):
+            with contextlib.suppress(OSError):
+                path.unlink()
 
 
-def _record_fetched(held, model, name, placed, partials):
-    """Record the files a fetch placed, then its partials, moving each re-recorded file to the end."""
-    records = [(file, file.size_bytes, False) for file in placed]
-    records.extend((file, size, True) for file, size in partials)
-    for file, size_bytes, partial in records:
+def _record_fetched(held, model, name, placed, partials, started=()):
+    """Record the files a fetch placed, its partials and those it is about to fetch, moving each re-recorded file to
+    the end."""
+    records = [(file, file.size_bytes, False, 0) for file in placed]
+    records.extend((file, size, True, 0) for file, size in partials)
+    records.extend((file, 0, True, file.size_bytes) for file in started)
+    for file, size_bytes, partial, full_bytes in records:
         held.entries = [
             entry for entry in held.entries if not (entry.infohash == model.infohash and entry.path == file.path)
         ]
@@ -500,6 +577,7 @@ def _record_fetched(held, model, name, placed, partials):
                 torrent_name=name,
                 size_bytes=size_bytes,
                 partial=partial,
+                full_bytes=full_bytes,
             )
         )
 
@@ -510,8 +588,14 @@ def _fetch(job, held, client, stats=None):
     files are recorded complete; files with partial bytes on disk are recorded as partials so the
     disk budget counts them and they can be evicted like any other held file."""
     model = job.model
+
+    def started(name, files):
+        # Before the first byte: after a stop or a kill, the next start knows these files and finishes them first.
+        _record_fetched(held, model, name, (), (), files)
+        held.save()
+
     try:
-        name, placed = client.fetch(model, job.files)
+        name, placed = client.fetch(model, job.files, started)
         partials = ()
         failed = False
     except (FetchError, RuntimeError, TimeoutError, OSError) as e:
@@ -523,6 +607,12 @@ def _fetch(job, held, client, stats=None):
         name = getattr(e, "torrent_name", None)
         placed = getattr(e, "placed", ())
         partials = getattr(e, "partials", ())
+    if failed:  # no longer finished first, so that it neither blocks other downloads nor keeps its space from them
+        held.entries = [
+            dataclasses.replace(entry, full_bytes=0) if entry.infohash == model.infohash else entry
+            for entry in held.entries
+            if entry.infohash != model.infohash or not entry.full_bytes or on_disk(held.fleet_dir, entry)
+        ]
     if not name:
         _release_if_unheld(model.infohash, held, client)
         return

@@ -36,7 +36,7 @@ from pirateface.fleet.plan import Plan, PlanFile, PlanModel
 from pirateface.fleet.qbittorrent import TAG, QBittorrentSession, _with_trackers
 from pirateface.fleet.rates import RateSnapshot
 from pirateface.fleet.stats import Stats
-from pirateface.fleet.store import HeldFile, Store, occupied_bytes
+from pirateface.fleet.store import HeldFile, Store, occupied_bytes, unrecorded
 from pirateface.seed import hybrid
 from pirateface.seed.clients import LoginRefused, QBittorrent
 
@@ -503,6 +503,21 @@ class Fetch(Base):
         self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
         self.assertEqual({e["priority"] for e in self.qbt.files[V2[:40]]}, {0})
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_a_download_cut_short_by_a_kill_is_known_at_the_next_start(self):
+        class Killed(BaseException):
+            pass
+
+        def kill():
+            raise Killed
+
+        session, held = self.partly(kill), Store(self.fleet)
+        with mock.patch.object(session, "_stopped"), self.assertRaises(Killed):  # a kill runs no cleanup
+            runner._fetch(SimpleNamespace(model=_model(), files=_model().files), held, session)
+        again = Store(self.fleet)
+        again.load()
+        self.assertIn(("a.bin", True, 3000), [(e.path, e.partial, e.full_bytes) for e in again.entries])
+        self.assertEqual(unrecorded(self.fleet, again.entries), [])
 
     def test_first_bytes_pf_cannot_see_stop_pf_and_are_removed(self):
         session = self.session()

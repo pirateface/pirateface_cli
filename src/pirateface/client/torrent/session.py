@@ -6,6 +6,8 @@ Split from torrent.py.
 import atexit
 import contextlib
 import shutil
+import signal
+import sys
 from pathlib import Path
 
 import libtorrent as lt
@@ -104,6 +106,23 @@ def close():
         pass  # Ctrl-C landing in the pump join at exit
     finally:
         _session = None
+
+
+def goodbye():
+    """After Ctrl-C, before pf says it stopped: end the session here, where the wait can be explained. libtorrent tells
+    every tracker that its torrents stop, and gives a slow tracker 5 seconds."""
+    if _session is None:
+        return
+    with contextlib.suppress(ValueError):  # not in the main thread
+        # Python runs no handler of its own while libtorrent shuts down: this lets a second Ctrl-C end the process.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+    if _session.get_torrents():
+        print(
+            "\nStopping: telling the trackers, which can take some seconds. Your files are safe; "
+            "press Ctrl-C again to stop at once.",
+            file=sys.stderr,
+        )
+    close()
 
 
 def _forget(repo_id, handle):

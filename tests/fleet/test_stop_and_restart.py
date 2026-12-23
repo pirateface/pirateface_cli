@@ -54,7 +54,14 @@ class Case(unittest.TestCase):
         manifest = site.root / "cache" / "fleet" / "state.json"
         if not manifest.exists():
             return {}
-        return {entry["path"]: not entry["partial"] for entry in json.loads(manifest.read_text())["entries"]}
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                return {entry["path"]: not entry["partial"] for entry in json.loads(manifest.read_text())["entries"]}
+            except PermissionError:  # Windows, at the moment pf replaces it
+                if time.monotonic() > deadline:
+                    raise
+            time.sleep(0.01)
 
     def wait_until_held(self, site, expected):
         deadline = time.monotonic() + 40
@@ -124,6 +131,16 @@ class UnfinishedDownload(Case):
         site.released.set()
         self.read_until(self.start(site, "--budget", "6100K"), "org/big  1 file")
         self.wait_until_held(site, {"big.bin": True})
+
+    @unittest.skipUnless(os.name == "nt", "only Windows refuses to replace a file that is open")
+    def test_it_goes_on_when_another_program_reads_the_manifest_for_a_moment(self):
+        site = self.killed_halfway()
+        fleet = site.root / "cache" / "fleet"
+        with (fleet / "state.json").open():
+            self.start(site)
+            self.wait_for(lambda: any(fleet.glob(".*.part")))  # the new manifest, waiting to take its place
+            time.sleep(0.3)
+        self.wait_until_held(site, {"big.bin": True, "new.bin": True})
 
     def test_pf_0_3_14_still_reads_the_manifest(self):
         site = self.killed_halfway()

@@ -2,9 +2,25 @@
 
 import os
 import shutil
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+
+REPLACE_SECONDS = 2
+
+
+def _replace(tmp, dest):
+    """Rename tmp to dest. Windows refuses that while another program has one of them open, as a virus scanner or
+    `pf status` does for a moment: try again for up to REPLACE_SECONDS."""
+    deadline = time.monotonic() + REPLACE_SECONDS
+    while True:
+        try:
+            return tmp.replace(dest)
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+        time.sleep(0.05)
 
 
 @contextmanager
@@ -19,7 +35,7 @@ def _temp_dest(dest):
     tmp = dest.with_name(f".{uuid.uuid4().hex}.part")
     try:
         yield tmp
-        tmp.replace(dest)
+        _replace(tmp, dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

@@ -73,14 +73,16 @@ def say(line, stream=None):
     stream.flush()
 
 
-def note(label, text, stream=sys.stderr):
-    """One fact. The label is dim; the text is plain."""
+def note(label, text, stream=None):
+    """One fact, on stderr by default. The label is dim; the text is plain."""
+    stream = stream or sys.stderr  # looked up now: fleet/live.py puts its own in place after this module loads
     _emit(_dim(f"{label:<8}", stream) + text, stream)
 
 
-def notes(rows, stream=sys.stderr):
+def notes(rows, stream=None):
     """(label, text) facts that belong together, laid out as note() does and written at once: a line another
     thread prints never lands between them."""
+    stream = stream or sys.stderr
     _emit("\n".join(_dim(f"{label:<8}", stream) + text for label, text in rows), stream)
 
 

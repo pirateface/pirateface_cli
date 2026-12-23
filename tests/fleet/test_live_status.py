@@ -113,6 +113,14 @@ class OnATerminal(unittest.TestCase):
         self.assertNotRegex(seeder.output, r"[1-9]\d* peers? connected")  # nor before the first bytes came
         self.assertEqual(shown.count("files ·"), 2, shown)
 
+    def test_models_that_start_after_the_first_redraw_keep_their_lines(self):
+        files = {f"org/m{number}": {f"{number}.bin": os.urandom(MB), "x": b"x"} for number in range(9)}
+        site = LocalSite(self, files, slow=dict.fromkeys(files, MB // 2))  # four at a time, two seconds each
+        shown = Seeder(self, columns=80, site=site).see(r"seeding     18 files", "all downloads done")
+        self.assertEqual(sorted(re.findall(r"(?m)^swarm   (org/m\d)  2 files", shown)), sorted(files), shown)
+        for once in ("    seeding  ", "    up  ", "    down  "):
+            self.assertEqual(shown.count(once), 1, shown)
+
     def test_small_downloads_that_fill_the_budget_end_in_a_calm_state(self):
         names = ("one", "two", "three", "four")
         files = {f"org/{name}": {f"{name}.bin": os.urandom(MB), "x": b"x"} for name in names}

@@ -675,10 +675,12 @@ class KeepSeeding(Base):
         held.entries = self.held_on_disk("a.bin", "b.bin")
         for entry in self.qbt.files[h]:
             entry["progress"] = 1.0 if entry["name"].endswith("b.bin") else 0.5
-        self.qbt.rows[h].update(state="checkingUP", force_start=True)
-        session.keep_seeding(held)
-        runner._demote_unverified(self.fleet, held, session.handles)
-        self.assertFalse(any(e.partial for e in held.entries))  # still checking: not judged yet
+        for state in ("checkingUP", "stoppedDL"):  # still checking, or its check has not begun: not judged yet
+            self.qbt.rows[h].update(state="forcedUP", force_start=True)
+            session.keep_seeding(held)
+            self.qbt.rows[h]["state"] = state
+            runner._demote_unverified(self.fleet, held, session.handles)
+            self.assertFalse(any(e.partial for e in held.entries))
         self.qbt.rows[h]["state"] = "forcedUP"
         runner._demote_unverified(self.fleet, held, session.handles)
         self.assertEqual({e.path: e.partial for e in held.entries}, {"a.bin": True, "b.bin": False})
@@ -705,7 +707,11 @@ class Dropping(Base):
             (self.dir / NAME / "a.bin").unlink()
         priorities = {e["name"].split("/", 1)[1]: (e["priority"], e["progress"]) for e in self.qbt.files[h]}
         self.assertEqual(priorities, {"a.bin": (0, 0.0), "b.bin": (1, 1.0)})
-        self.assertEqual(len(self.qbt.calls("torrents/recheck")), 1)
+        paths = [path for path, _ in self.qbt.log]
+        self.assertEqual(paths.count("torrents/recheck"), 1)
+        # Unwanted before the recheck, qBittorrent 4.5 and 5.1 can download it again.
+        self.assertNotIn("torrents/filePrio", paths[paths.index("torrents/stop") : paths.index("torrents/recheck")])
+        self.assertIn("torrents/filePrio", paths[paths.index("torrents/recheck") :])
 
     def test_a_file_that_could_not_be_deleted_is_not_forgotten(self):
         session = self.session()

@@ -242,8 +242,9 @@ class _Handle:
         state = row.get("state", "")
         return SimpleNamespace(
             has_metadata=True,  # always added from a .torrent
-            # The progress of a torrent that lost its files means as little as during a check.
-            state=_CHECKING[0] if state in CHECKING + BROKEN else state,
+            # Progress means as little as during a check when the files are lost, or when the torrent is stopped: one
+            # just started still shows as stopped, at 0, until its check begins.
+            state=_CHECKING[0] if state in CHECKING + BROKEN + STOPPED else state,
             upload_rate=up,
             download_rate=down,
             upload_payload_rate=up,
@@ -395,8 +396,9 @@ class QBittorrentSession:
     @contextlib.contextmanager
     def dropping(self, entry, last):
         """Around deleting one held file: the last file of a torrent takes the torrent out of qBittorrent first
-        (keeping files). Otherwise the file stops being wanted, the torrent stops so nothing reads the file while
-        it goes, and afterwards it starts again and rechecks, so qBittorrent knows those pieces are gone."""
+        (keeping files). Otherwise the torrent stops so nothing reads the file while it goes, then starts again and
+        rechecks, so qBittorrent knows those pieces are gone. The file stops being wanted only after that: told before
+        the recheck, 4.5 and 5.1 can miss it and download the file again."""
         path = file_path(self.fleet_dir, entry)
         if path.is_file() and _cannot_delete(path):
             raise Unusable(self._not_deletable(path))
@@ -410,14 +412,14 @@ class QBittorrentSession:
             yield
             return
         found = _by_path(self._files(h)).get(entry.path)
-        if found is not None:
-            self._priority(h, [found["index"]], 0)
         self.qbt.stop(h)
         try:
             yield
         finally:
             self._run(h)
             self.qbt.call("torrents/recheck", {"hashes": h})
+            if found is not None:
+                self._priority(h, [found["index"]], 0)
 
     def release(self, infohash):
         torrent = self._find(infohash)

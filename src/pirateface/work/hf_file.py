@@ -22,7 +22,7 @@ from pirateface.seed import hub
 from pirateface.work.errors import WorkError, WorkUnreachable
 
 BUDGET = 180.0  # the longest time without progress before the file is given up for this round
-STALL = 30.0  # how long Xet may send nothing: its client can wait forever, and below about 2 MB/s it is too slow
+STALL = 60.0  # how long Xet may send nothing: its client can wait forever, and below about 1 MB/s it is too slow
 FIRST_WAIT = 5.0  # how long the plain link may send nothing while Xet is still to be tried
 LONG_WAIT = 60.0  # the same when it is the only way left, and for Hugging Face itself
 WINDOW = 60.0  # progress is config.MIN_RATE_BPS for this long, shared by the files read at the same time
@@ -85,8 +85,8 @@ class _Xet:
         """The session for auth_url, which names a repo and its revision."""
         import hf_xet
 
+        config = hf_xet.XetConfig()
         settings = {
-            "telemetry.enabled": False,
             "client.ac_initial_download_concurrency": connections,
             "client.ac_max_download_concurrency": connections,
             "reconstruction.min_prefetch_buffer": XET_BUFFER,
@@ -94,9 +94,11 @@ class _Xet:
             "reconstruction.download_buffer_perfile_size": XET_BUFFER,
             "reconstruction.download_buffer_limit": XET_BUFFER,
         }
+        if "telemetry.enabled" in config:  # not in hf_xet 1.6
+            settings["telemetry.enabled"] = False
         with self._lock:
             if self._auth_url != auth_url:
-                self._session = hf_xet.XetSession(hf_xet.XetConfig().with_config(settings))
+                self._session = hf_xet.XetSession(config.with_config(settings))
                 self._auth_url, self._group = auth_url, None
             return self._session
 

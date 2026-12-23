@@ -14,6 +14,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import hf_xet
+
 from pirateface import config, ui
 from pirateface.seed import hub
 from pirateface.work import hf_file, source
@@ -84,9 +86,7 @@ class Xet:
         self.fails, self.reads, self.tokens, self.settings, self.aborted = [], [], [], {}, 0
 
     def XetConfig(self):
-        config = mock.MagicMock(with_config=lambda settings: settings)
-        config.__contains__.side_effect = self.known.__contains__
-        return config
+        return SimpleNamespace(keys=lambda: self.known, with_config=lambda settings: settings)
 
     def XetFileInfo(self, digest, size):
         return digest, size
@@ -299,6 +299,13 @@ class XetFirst(HuggingFace):
         self.xet.known = []
         self.read()
         self.assertEqual((len(self.xet.reads), "telemetry.enabled" in self.xet.settings), (1, False))
+
+    def test_the_installed_client_takes_every_setting_and_has_telemetry_off(self):
+        self.xet.XetConfig = hf_xet.XetConfig
+        self.read()
+        self.assertEqual(len(self.xet.reads), 1)
+        self.assertIs(self.xet.settings.get("telemetry.enabled"), False)
+        self.assertEqual(self.xet.settings.get("reconstruction.download_buffer_limit"), hf_file.XET_BUFFER)
 
     def test_a_read_that_stalls_or_breaks_goes_on_with_the_plain_link(self):
         for fails in ("stalls", "breaks"):

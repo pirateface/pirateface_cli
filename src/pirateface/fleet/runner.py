@@ -237,7 +237,7 @@ def _run_locked(args, fleet_dir):
 def _seed(args, fleet_dir, held, client, stats, node, name, builder):
     client.resume(held)
     plan_box = {}
-    live = RateSnapshot(client.handles, plan_box)
+    live = RateSnapshot(client.handles, plan_box, held)
     heartbeat.send(args.budget, held.entries, live, node, name)  # the first beat, before the first plan
     heartbeat.start(args.budget, held, live, node, name)
     if not args.budget:
@@ -297,7 +297,7 @@ def _loop(args, fleet_dir, held, current, client, live, plan_box, stats, node, n
             continue
         backoff = BACKOFF_START
         current = nxt
-        plan_box["plan"] = nxt  # the next beat sees the new plan's in-flight files
+        plan_box["plan"] = nxt
         heartbeat.send(args.budget, held.entries, live, node, name)  # a beat after every rotation
         delay = POLL_SECONDS * random.uniform(1 - JITTER, 1 + JITTER)
         if stats:
@@ -317,10 +317,12 @@ def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0
         stats.begin_plan(len(decision.skipped))
     for entry in decision.evictions:
         _evict(entry, fleet_dir, held, client)
+    held.queued = list(decision.jobs)  # what the heartbeat reports as on its way
     for job in decision.jobs:
         if stats:
             stats.phase("fetching")
         _fetch(job, held, client, stats)
+        held.queued.remove(job)
         held.save()  # a fetch can take hours: a restart must not lose what earlier ones placed
     for repo_id, path, why in decision.skipped:
         print(f"[pirateface] smart-seed: skipped {ui.printable(f'{repo_id} {path}')}: {why}")

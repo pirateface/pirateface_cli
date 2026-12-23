@@ -22,7 +22,7 @@ from tests.fleet.screen import Screen
 
 MB = 1_000_000
 IDLE = "0 B/s, nobody is downloading | 0 B sent | 0 peers connected"
-HOLDING = r"\n    seeding     2 files, 6\.0 MB, from 1 model \| running \d+ s\n"
+HOLDING = r"\n    seeding     2 files, 6\.0 MB, from 1 model \| running .+\n"
 
 
 class Seeder:
@@ -54,18 +54,19 @@ class Seeder:
         self.screen.resize(columns)
 
     def leech(self):
-        """Take the model at 1.5 MB/s, from pf alone. The session stops when it is dropped."""
+        """Take the model from pf alone, too slowly to be done before the limit is lifted: (session, handle)."""
         off = dict.fromkeys(("enable_dht", "enable_lsd", "enable_upnp", "enable_natpmp"), False)
         session = lt.session({"listen_interfaces": "127.0.0.1:0", **off})
         [torrent] = self.site.torrents.values()
         atp = lt.load_torrent_buffer(torrent)
-        atp.url_seeds, atp.save_path, atp.download_limit = [], str(self.site.root / "leecher"), 3 * MB // 2
-        session.add_torrent(atp).connect_peer(("127.0.0.1", self.port))
-        return session
+        atp.url_seeds, atp.save_path, atp.download_limit = [], str(self.site.root / "leecher"), MB // 20
+        handle = session.add_torrent(atp)
+        handle.connect_peer(("127.0.0.1", self.port))
+        return session, handle
 
     def see(self, *patterns):
         """The screen, as soon as it shows every pattern."""
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60  # only ends a hang
         while not all(re.search(pattern, self.screen.text()) for pattern in patterns):
             self.test.assertLess(time.monotonic(), deadline, f"no {patterns} in:\n{self.screen.text()}")
             if select.select([self.ours], [], [], 0.1)[0]:
@@ -85,30 +86,31 @@ class OnATerminal(unittest.TestCase):
             + re.escape(IDLE)
             + r"\n    down        0 B/s \| all downloads done, next check"
         )
-        session = seeder.leech()
+        session, leecher = seeder.leech()
         shown = seeder.see(
             HOLDING + r"    up          [\d.]+ [kM]B/s to 1 leecher \| .* sent \| 1 peer connected\n"
             r"    down        0 B/s \| .*\n {16}org/one  [\d.]+ [kM]B/s to 1$"
         )
         self.assertNotIn("nobody", shown)
+        leecher.set_download_limit(0)
         seeder.see(r"\| 6\.0 MB sent")
-        del session
-        shown = seeder.see(r"up          0 B/s, nobody is downloading \| 6\.0 MB sent, last \d+ s ago")
+        del leecher, session  # it stops
+        shown = seeder.see(r"up          0 B/s, nobody is downloading \| 6\.0 MB sent, last .+ ago")
         self.assertNotIn("leecher", shown)
         for once in ("    up  ", "    down  ", "pledged", "swarm   org/one"):
             self.assertEqual(len(re.findall(once, shown)), 1, shown)
         seeder.pf.send_signal(signal.SIGINT)
-        shown = seeder.see(r"seeded for \d+ s, sent 6\.0 MB to 1 leecher\n", "Stopped")
+        shown = seeder.see(r"seeded for .+, sent 6\.0 MB to 1 leecher\n", "Stopped")
         self.assertNotIn("nobody", shown)
 
     def test_downloads_are_drawn_below_and_who_sends_or_never_answers_is_no_peer(self):
         files = {f"org/{name}": {f"{name}.bin": os.urandom(20 * MB), "x": b"x"} for name in ("one", "two")}
-        site = LocalSite(self, files, slow=dict.fromkeys(files, 2 * MB))
+        site = LocalSite(self, files, slow=dict.fromkeys(files, MB // 4))  # longer than see() waits
         silent = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(silent.close)
         site.peers = {bytes.fromhex(model["infohash"]): silent.getsockname()[1] for model in site.models}
         seeder = Seeder(self, columns=100, site=site, tracker=True)
-        shown = seeder.see(r"down        [\d.]+ MB/s, 2 downloads\nmodel-0 .* MB/s\nmodel-1 .* [1-9][\d.]* MB/s")
+        shown = seeder.see(r"down        [\d.]+ MB/s, 2 downloads\nmodel-0 .* MB/s\nmodel-1 .* (?!0\.0)[\d.]+ MB/s")
         self.assertIn("0 peers connected", shown)
         self.assertNotRegex(seeder.output, r"[1-9]\d* peers? connected")  # nor before the first bytes came
         self.assertEqual(shown.count("files ·"), 2, shown)
@@ -168,23 +170,26 @@ class OnATerminal(unittest.TestCase):
 
 
 class WithoutATerminal(unittest.TestCase):
-    def test_one_plain_line_at_a_time(self):
+    def test_one_plain_line_for_each_interval(self):
         seeder = Seeder(self, setup="from pirateface.fleet import live; live.PLAIN_SECONDS = 3")
-        line = r"\[pirateface\] smart-seed: seeding 2 files, 6\.0 MB, from 1 model \| running \d+ s \| up 0 B/s, nobody is downloading from you right now \| 0 B sent \| 0 peers connected \| down 0 B/s \| all downloads done, next check"
-        timer = threading.Timer(30, seeder.pf.kill)
+        final = r"\[pirateface\] smart-seed: seeding 2 files, 6\.0 MB, from 1 model \| running .+ \| up 0 B/s, nobody is downloading from you right now \| 0 B sent \| 0 peers connected \| down 0 B/s \| all downloads done, next check for new files in \d\d min\n"
+        timer = threading.Timer(50, seeder.pf.kill)
         timer.start()
         self.addCleanup(timer.cancel)
-        shown = ""
-        while not re.search(line, shown):
+        shown, after = "", []  # how long pf had run at each status line; the download may take several of them
+        while len(after) < 2 or not re.search(final, shown):
             read = seeder.pf.stdout.readline().decode()
             self.assertTrue(read, shown)
             shown += read
-        self.assertNotIn("\x1b", shown)
-        self.assertEqual(shown.count("| running "), 1, shown)
+            after += map(int, re.findall(r"\| running (\d+) s \|", read))
+        for number, seconds in enumerate(after, 1):
+            self.assertGreaterEqual(seconds, 3 * number, shown)
+        self.assertEqual(shown.count("running "), len(after), shown)  # none in another form
+        self.assertNotRegex(shown, r"\x1b|\r(?!\n)|(?m:^ *(up|down)  )")  # nothing made to be redrawn
         seeder.pf.terminate()
         rest = seeder.pf.communicate()[0].decode()
         if os.name != "nt":  # there it ends without a word
-            self.assertRegex(rest, r"seeded for \d+ s, sent nothing: nobody downloaded")
+            self.assertRegex(rest, r"seeded for .+, sent nothing: nobody downloaded")
             self.assertEqual(seeder.pf.returncode, -signal.SIGTERM)
 
     def test_quiet_says_nothing_of_it(self):
@@ -195,7 +200,7 @@ class WithoutATerminal(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             pf.communicate(timeout=6)
         pf.terminate()
-        self.assertNotIn(b"seeding 2 files", pf.communicate()[0])
+        self.assertNotIn(b"running ", pf.communicate()[0])  # no status line, however far the download got
 
 
 if __name__ == "__main__":

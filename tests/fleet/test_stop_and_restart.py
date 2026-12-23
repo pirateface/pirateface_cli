@@ -257,7 +257,7 @@ class Output(Case):
         pf = self.start(site, "--budget", "3M")
         self.read_until(pf, "looking up 2 held torrents")  # before the site answers
         site.released.set()
-        shown = self.read_until(pf, "left of the budget", "seeding the 2 files")
+        shown = self.read_until(pf, "left of the budget", "2 files (0.00 GB) from the last run are checked and ready")
         self.assertIn("2 more wanted files do not fit", shown)
         self.assertNotIn("skipped", shown)
 

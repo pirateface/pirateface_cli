@@ -298,7 +298,7 @@ class QBittorrentSession:
                 self._limit_download(h)
                 self._run_selected(h)
                 self._recheck_deleted(h, folder, pairs)
-                ui.banner(model.repo_id, len(pairs), total, "the Smart Seeding plan")
+                ui.smart_seed_banner(model.repo_id, [file.path for file, _ in pairs], total)
                 self._wait(h, folder, pairs, total)
             except BaseException as e:
                 error = self._stopped(h, folder, pairs, f"{model.repo_id}: {e}")

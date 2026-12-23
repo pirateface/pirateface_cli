@@ -27,7 +27,7 @@ from unittest import mock
 
 import libtorrent as lt
 
-from pirateface import config
+from pirateface import config, ui
 from pirateface.cli import smart_seed
 from pirateface.client import api
 from pirateface.fleet import qbittorrent, runner
@@ -246,7 +246,7 @@ class Base(unittest.TestCase):
             mock.patch.object(api, "torrent_file", return_value=DATA),
             mock.patch.object(api, "TRACKERS", ["udp://tracker.test:6969/announce"]),
             mock.patch("pirateface.fleet.qbittorrent.POLL_SECONDS", 0.01),
-            mock.patch("pirateface.ui.banner"),
+            mock.patch.object(ui, "QUIET", True),
             mock.patch.object(qbittorrent, "read_key", return_value=None),  # not this machine's own key
             mock.patch.object(QBittorrent, "_RECHECK_START_GRACE", 0.01),
         ]
@@ -327,6 +327,18 @@ class Fetch(Base):
         (limits,) = self.qbt.calls("torrents/setShareLimits")
         self.assertEqual(limits["ratioLimit"], "-1")
         self.assertEqual((add["ratioLimit"], add["seedingTimeLimit"], add["shareLimitAction"]), ("-1", "-1", "Default"))
+
+    def test_the_files_of_a_model_are_named_as_in_pfs_own_session(self):
+        session, model = self.session(), _model()
+        with (
+            mock.patch.object(ui, "QUIET", False),
+            mock.patch.object(ui, "_announced", set()),
+            mock.patch.object(ui.tqdm, "write") as shown,
+        ):
+            session.fetch(model, model.files)
+        self.assertEqual(
+            [call.args[0] for call in shown.mock_calls], ["swarm   acme/model  2 files, 8.0 kB: a.bin, b.bin"]
+        )
 
     def test_a_torrent_starts_only_once_the_file_selection_is_in_effect(self):
         session = self.session()

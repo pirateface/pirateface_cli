@@ -311,7 +311,7 @@ def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0
         _fetch(job, held, client, stats)
         held.save()  # a fetch can take hours: a restart must not lose what earlier ones placed
     for repo_id, path, why in decision.skipped:
-        print(f"[pirateface] smart-seed: skipped {repo_id} {path}: {why}")
+        print(f"[pirateface] smart-seed: skipped {ui.printable(f'{repo_id} {path}')}: {why}")
     held.save()
 
 
@@ -467,7 +467,8 @@ def _evict(entry, fleet_dir, held, client):
         held.entries.remove(entry)
         if on_disk(fleet_dir, entry):
             client.delete(file_path(fleet_dir, entry))
-            print(f"[pirateface] smart-seed: evicted {entry.repo_id} {entry.path} ({ui.gb(entry.size_bytes)})")
+            what = ui.printable(f"{entry.repo_id} {entry.path}")
+            print(f"[pirateface] smart-seed: evicted {what} ({ui.gb(entry.size_bytes)})")
 
 
 def _record_fetched(held, model, name, placed, partials):
@@ -506,7 +507,7 @@ def _fetch(job, held, client, stats=None):
         if stats:
             stats.failed(e)
         prefix = "" if isinstance(e, FetchError) else f"{model.repo_id}: "
-        print(f"[pirateface] smart-seed: {prefix}{e}; its held files are kept, asking again later")
+        print(f"[pirateface] smart-seed: {ui.printable(f'{prefix}{e}')}; its held files are kept, asking again later")
         name = getattr(e, "torrent_name", None)
         placed = getattr(e, "placed", ())
         partials = getattr(e, "partials", ())

@@ -142,7 +142,8 @@ def _match_plan_files(model, files, find):
     for file in files:
         found = find(file.path)
         if found is None:
-            print(f"[pirateface] smart-seed: {model.repo_id} has no file {file.path} in its torrent; skipped")
+            missing = ui.printable(f"{model.repo_id} has no file {file.path}")
+            print(f"[pirateface] smart-seed: {missing} in its torrent; skipped")
             continue
         pairs.append((file, found))
     if not pairs:
@@ -159,7 +160,7 @@ def _prioritise(model, h, ti, pairs):
     h.prioritize_files(wanted)
     h.prioritize_pieces(_pieces_for(ti, indices))
     total = sum(ti.files().file_size(i) for i in indices)
-    ui.banner(model.repo_id, len(indices), total, "the Smart Seeding plan")
+    ui.smart_seed_banner(model.repo_id, [file.path for file, _ in pairs], total)
     return indices, total
 
 

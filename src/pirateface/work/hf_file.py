@@ -20,7 +20,7 @@ import urllib.parse
 from pirateface import config, ui
 from pirateface._internal.http import NO_REDIRECTS, SAME_HOST_AUTH, open_request, request_json, user_agent
 from pirateface.seed import hub
-from pirateface.work.errors import WorkError, WorkUnreachable
+from pirateface.work.errors import SourceUnreachable, WorkError, WorkUnreachable
 
 BUDGET = 180.0  # the longest time without progress before the file is given up for this round
 STALL = 60.0  # how long Xet may send nothing: its client can wait forever, and below about 1 MB/s it is too slow
@@ -342,8 +342,8 @@ class Download:
         if verdict is Verdict.GIVE_UP:
             return WorkError(f"{self.path}: Hugging Face refused the request ({code})")
         if code == 429:
-            return WorkUnreachable(f"{self.path}: Hugging Face is rate limiting this run (429)")
-        return WorkUnreachable(f"could not read {self.path} from Hugging Face: {error}")
+            return SourceUnreachable(f"{self.path}: Hugging Face is rate limiting this run (429)")
+        return SourceUnreachable(f"could not read {self.path} from Hugging Face: {error}")
 
 
 def _check_public(repo, revision):
@@ -362,12 +362,13 @@ def _check_public(repo, revision):
     try:
         _, data = request_json(url, LONG_WAIT, headers=headers, policy=SAME_HOST_AUTH)
     except urllib.error.HTTPError as e:
-        raise WorkUnreachable(
+        refused = _verdict(e, True, False) is Verdict.GIVE_UP  # a repo that is gone, not a source that is down
+        raise (WorkUnreachable if refused else SourceUnreachable)(
             f"could not verify {repo} is public (HTTP {e.code}); refusing to stream unverified",
             status=e.code,
         ) from e
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError) as e:
-        raise WorkUnreachable(f"could not verify {repo} is public ({e}); refusing to stream unverified") from e
+        raise SourceUnreachable(f"could not verify {repo} is public ({e}); refusing to stream unverified") from e
     if not isinstance(data, dict):
         raise WorkUnreachable(f"could not verify {repo} is public (unexpected body); refusing to stream unverified")
     if data.get("gated") or data.get("private"):

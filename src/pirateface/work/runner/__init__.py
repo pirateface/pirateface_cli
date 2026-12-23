@@ -4,7 +4,7 @@ import contextlib
 import random
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import partial
 from typing import Any
@@ -13,9 +13,9 @@ from pirateface.client import api
 from pirateface.config import API
 from pirateface.seed import user
 from pirateface.work import checkpoint, control, site, state
-from pirateface.work.errors import LeaseHeld, Oversize, WorkError, WorkUnreachable
+from pirateface.work.errors import LeaseHeld, Oversize, SourceUnreachable, WorkError, WorkUnreachable
 from pirateface.work.renewal import submission_wait
-from pirateface.work.runner.jobs import _resume_once, _work_once
+from pirateface.work.runner.jobs import _release, _resume_once, _work_once
 
 WORK_BACKOFF_MIN = 30  # the first pause after a failed lease poll or a failed job; doubles to the cap
 WORK_BACKOFF_MAX = 300  # cap for a failed poll or job; a lease the account still holds waits longer (LeaseHeld)
@@ -28,6 +28,7 @@ JITTER = 0.25
 # Waiting past that, in one go, is the only pause a client can guarantee clears a lease it cannot release; see
 # LeaseHeld for why it cannot release it. Against another worker it buys nothing but a polite retry cadence.
 LEASE_HELD_PAUSE = 660
+GIVE_BACK_ROUNDS = 3  # rounds in a row without new saved progress before a job goes to another worker
 
 
 @dataclass(frozen=True)
@@ -44,11 +45,26 @@ class Backoff:
 
 
 @dataclass(frozen=True)
+class Stuck:
+    """Rounds in a row in which Hugging Face failed and the saved progress of one lease did not pass its best. Bytes
+    that arrived and were lost again are not progress."""
+
+    lease_id: str | None = None
+    best: int = 0
+    rounds: int = 0
+
+    def after(self, lease_id, saved) -> "Stuck":
+        last = self if self.lease_id == lease_id else Stuck(lease_id)
+        return Stuck(lease_id, saved) if saved > last.best else Stuck(lease_id, last.best, last.rounds + 1)
+
+
+@dataclass(frozen=True)
 class LoopState:
     """Everything the loop carries between iterations."""
 
     pending: dict[str, Any] | None = None  # saved checkpoint to resume, or None to ask for a new job
     backoff: Backoff = field(default_factory=Backoff)
+    stuck: Stuck = field(default_factory=Stuck)
 
 
 class NextAction(Enum):
@@ -183,10 +199,28 @@ def _step(args, loop, key, trackers, max_bytes, max_download_rate, *, post, keep
     except (WorkError, OSError, RuntimeError, user.SeedError) as e:
         if args.once and isinstance(e, WorkError):
             raise
-        outcome = _failure(args, backoff, e)
+        outcome = _give_back(args, loop, key, post, e, _failure(args, backoff, e))
         lane.failure(e, delay=outcome.sleep)
         return outcome
     return _result(args, lane, backoff, result)
+
+
+def _give_back(args, loop, key, post, e, outcome):
+    """outcome, or the one after giving the job back because Hugging Face does not deliver it. The saved hashes stay:
+    they are used if this lane gets the job again before another one. A finished job that was sent is never given
+    back, and when the site does not take the job, this lane goes on trying."""
+    pending, stuck = outcome.state.pending, loop.stuck
+    if not pending:
+        return outcome
+    if isinstance(e, SourceUnreachable) and not e.allow_lapse and not pending.get("submission"):
+        stuck = stuck.after(pending["leaseId"], checkpoint.saved_bytes(args.name))
+        if stuck.rounds >= GIVE_BACK_ROUNDS and _release(key, pending, post=post, source_unreachable=True):
+            state.clear(args.name, files=False)
+            message = (
+                f"error: {e}. Gave {pending['job']['repoId']} back. Taking the next job in about {outcome.sleep} s."
+            )
+            return replace(outcome, state=replace(outcome.state, pending=None), message=message)
+    return replace(outcome, state=replace(outcome.state, stuck=stuck))
 
 
 def _failure(args, backoff, e):

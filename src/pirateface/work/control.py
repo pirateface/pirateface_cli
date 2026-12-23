@@ -12,11 +12,16 @@ from dataclasses import InitVar, asdict, dataclass, field
 from typing import TextIO
 
 from pirateface.work import checkpoint, state
-from pirateface.work.errors import LeaseHeld, Oversize, WorkError, WorkUnreachable
+from pirateface.work.errors import LeaseHeld, Oversize, SourceUnreachable, WorkError, WorkUnreachable
 
 SCHEMA = 1
 _REPO = re.compile(r"[\w.-]{1,96}/[\w.-]{1,96}", re.ASCII)
-_ERRORS = {LeaseHeld: "lease_held", Oversize: "oversize", WorkUnreachable: "unreachable"}
+_ERRORS = {
+    LeaseHeld: "lease_held",
+    Oversize: "oversize",
+    SourceUnreachable: "unreachable",
+    WorkUnreachable: "unreachable",
+}
 current = ContextVar("worker_status")
 
 

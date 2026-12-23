@@ -62,11 +62,14 @@ def renew(key, lease_id, bytes_done=None, bytes_total=None, name=None, *, post=N
     return (request if post is None else post)("/api/work/lease", key, body, timeout=30)
 
 
-def release(key, lease_id, *, post=None):
-    """Give a lease back after a failed build, so the lane can lease again at once instead of after it lapses."""
-    return (request if post is None else post)(
-        "/api/work/lease", key, {"leaseId": lease_id, "release": True}, timeout=30
-    )
+def release(key, lease_id, *, source_unreachable=False, post=None):
+    """Give a lease back after a failed build, so the lane can lease again at once instead of after it lapses.
+    The site counts that against the job, and fails it after a few. source_unreachable: Hugging Face did not
+    deliver, which is not the job's fault: it is not counted, and offered to others after a pause."""
+    body = {"leaseId": lease_id, "release": True}
+    if source_unreachable:
+        body["releaseReason"] = "source_unreachable"
+    return (request if post is None else post)("/api/work/lease", key, body, timeout=30)
 
 
 def complete(key, lease_id, torrent, manifest, block_proofs=None, *, post=None):

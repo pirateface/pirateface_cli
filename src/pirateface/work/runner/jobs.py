@@ -12,7 +12,7 @@ from pirateface.client import api
 from pirateface.config import API, TORRENT_OVERSIZE_MESSAGE, flag
 from pirateface.seed import hybrid, proofs, user
 from pirateface.work import build, checkpoint, control, hf_file, site, source, state
-from pirateface.work.errors import LeaseHeld, LeaseLost, Oversize, WorkError, WorkUnreachable
+from pirateface.work.errors import LeaseHeld, LeaseLost, Oversize, SourceUnreachable, WorkError, WorkUnreachable
 from pirateface.work.renewal import Lease
 from pirateface.work.runner.helpers import _job_size, _said
 
@@ -43,7 +43,7 @@ class _JobRun:
     lane: Any
 
 
-def _release(key, job, post=None):
+def _release(key, job, post=None, source_unreachable=False):
     """Give the lease back, best effort: unanswered, the lease lapses on its own. Never masks the
     outcome the caller is already deciding.
 
@@ -51,7 +51,7 @@ def _release(key, job, post=None):
     body with json.loads, so a 200 whose body is HTML from a proxy raises JSONDecodeError, and that is a
     ValueError, which none of the runner's arms catch. A refused job must still report its refusal."""
     with contextlib.suppress(Exception):
-        status, answer = site.release(key, job["leaseId"], post=post)
+        status, answer = site.release(key, job["leaseId"], source_unreachable=source_unreachable, post=post)
         if status in {204, 410}:
             return True
         return (
@@ -108,7 +108,7 @@ def _ensure_public_repo(run, job):
     try:
         return hf_file.ensure_public_repo(job["repoId"], job["revision"])
     except WorkUnreachable as e:
-        if _release(run.key, job, post=run.post):
+        if _release(run.key, job, post=run.post, source_unreachable=isinstance(e, SourceUnreachable)):
             state.clear(run.name, files=False)
         else:
             e.allow_lapse = True

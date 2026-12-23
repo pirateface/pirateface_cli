@@ -14,6 +14,10 @@ class WorkUnreachable(WorkError):
     allow_lapse = False  # An unconfirmed release needs a full lease interval without renewal.
 
 
+class SourceUnreachable(WorkUnreachable):
+    """Hugging Face did not deliver: a file made no progress, or the check that a repo is public got no answer."""
+
+
 class LeaseLost(WorkError):
     """The build lost its lease: it lapsed, was taken away, or could not be renewed in time. The job goes
     back to the queue and may come back to this lane, so its finished files are kept."""

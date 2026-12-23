@@ -138,6 +138,15 @@ def load_progress(job, plen, proofs, name=None):
         return [], None
 
 
+def saved_bytes(name=None):
+    """How many bytes of the job the saved progress covers."""
+    try:
+        saved = json.loads(files_path(name).read_text())
+        return sum(f["size"] for f in saved["files"]) + (saved.get("partial") or {"offset": 0})["offset"]
+    except (OSError, KeyError, TypeError, ValueError):
+        return 0
+
+
 def save_files(job, plen, proofs, done, name=None, partial=None):
     if partial is not None:
         partial = {**partial, "checksum": _partial_checksum(partial)}

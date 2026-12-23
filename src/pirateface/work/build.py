@@ -9,7 +9,7 @@ from pirateface._internal.skip import kept_files
 from pirateface.config import TORRENT_OVERSIZE_MESSAGE
 from pirateface.seed import hybrid, package, user
 from pirateface.work import checkpoint, source
-from pirateface.work.errors import WorkError, WorkUnreachable
+from pirateface.work.errors import SourceUnreachable, WorkError, WorkUnreachable
 from pirateface.work.renewal import Lease
 from pirateface.work.resumable_hash import ResumableSHA256
 
@@ -253,6 +253,10 @@ def build(
             on_piece=on_piece if piece_checkpoints else None,
             threads=threads,
         )
+    except SourceUnreachable:
+        if partial:  # the pieces since the last save: without them each round starts further back
+            checkpoint.save_files(job, plen, have_proofs, done, name, partial=partial)
+        raise
     finally:
         # The caller keeps the heartbeat alive through proof upload and submission.
         progress.close()

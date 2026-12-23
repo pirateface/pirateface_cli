@@ -22,7 +22,7 @@ import hf_xet
 from pirateface import config, ui
 from pirateface.seed import hub
 from pirateface.work import hf_file, source
-from pirateface.work.errors import WorkError, WorkUnreachable
+from pirateface.work.errors import SourceUnreachable, WorkError, WorkUnreachable
 
 DATA = bytes(range(256)) * 160  # 40,960 bytes
 LINE = "The download from Hugging Face is stuck, trying another way"
@@ -317,6 +317,13 @@ class Limits(HuggingFace):
         for data, names in (({"siblings": siblings}, ["a.bin", "id_ed25519"]), ({}, []), ({"siblings": None}, [])):
             with self.subTest(data=data), mock.patch.object(hf_file, "request_json", return_value=(200, data)):
                 self.assertEqual(hf_file.ensure_public_repo("org/model", "main"), names)
+    def test_a_public_check_tells_a_repo_that_is_gone_from_a_source_that_is_down(self):
+        for answer, down in (((404, {}), False), ((503, {}), True), ("drops", True)):
+            with self.subTest(answer=answer), contextlib.redirect_stdout(io.StringIO()):
+                self.hub.always = answer
+                with self.assertRaises(WorkUnreachable) as raised:
+                    hf_file.ensure_public_repo("org/model", "main")
+                self.assertEqual(isinstance(raised.exception, SourceUnreachable), down)
 
     def test_a_retry_after_beyond_the_budget_is_not_waited_out(self):
         self.hub.always = (429, {"Retry-After": "60"})

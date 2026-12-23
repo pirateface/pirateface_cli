@@ -14,7 +14,7 @@ from pirateface import ui
 from pirateface.seed import hybrid, proofs
 from pirateface.seed.hybrid import BLOCK
 from pirateface.work import build, checkpoint, hf_file
-from pirateface.work.errors import WorkUnreachable
+from pirateface.work.errors import SourceUnreachable, WorkUnreachable
 from pirateface.work.renewal import Lease
 
 TRACKER = "https://example.invalid/announce"
@@ -123,6 +123,23 @@ class ResumeProofs(unittest.TestCase):
         result = self.run_build("resume")
         self.assertEqual(result, expected)
         self.assertEqual({call.args[2] for call in self.open.call_args_list}, {"c"})
+
+    def test_a_file_that_stops_keeps_every_finished_piece(self):
+        """Pieces are saved at most every 5 s. Without the last ones, a file that always stops at the same byte
+        would move on by one piece a round, and look like progress."""
+
+        def stops(url, headers, path, offset, size, connections):
+            yield self.data[path][offset : 2 * self.plen + 1000]
+            raise SourceUnreachable("could not read a")
+
+        fresh = self.run_build("fresh")
+        for _ in range(2):
+            saved = checkpoint.load_progress(self.job, self.plen, True, "stops")
+            with patch.object(hf_file, "Download", side_effect=stops), self.assertRaises(SourceUnreachable):
+                self.run_build("stops", saved=saved)
+            self.assertEqual(checkpoint.saved_bytes("stops"), 2 * self.plen)
+        saved = checkpoint.load_progress(self.job, self.plen, True, "stops")
+        self.assertEqual(self.run_build("stops", saved=saved), fresh)
 
     def test_corrupt_sidecar_for_first_done_entry_is_refused(self):
         self.interrupt("lane")

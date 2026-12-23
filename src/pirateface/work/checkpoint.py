@@ -52,12 +52,21 @@ def _partial_checksum(partial):
     return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
 
 
-def _validate_completed_files(done, entries):
-    if len(done) > len(entries) or any(
-        f["path"] != entry[0] or f["size"] != entry[1] for f, entry in zip(done, entries, strict=False)
-    ):
+def _in_order(done, paths):
+    """How many files at the start of done are the first ones of the job."""
+    return next((n for n, (f, path) in enumerate(zip(done, paths, strict=False)) if f["path"] != path), len(done))
+
+
+def _validate_completed_files(done, later, entries):
+    """done: the first files of the job. later: finished files after a gap."""
+    by_path = {entry[0]: entry for entry in entries}
+    paths = [f["path"] for f in done + later]
+    if _in_order(done, by_path) != len(done) or len(set(paths)) != len(paths) or not by_path.keys() >= set(paths):
         raise ValueError("saved files do not match the job")
-    for f, entry in zip(done, entries, strict=False):
+    for f in done + later:
+        entry = by_path[f["path"]]
+        if f["size"] != entry[1]:
+            raise ValueError("saved files do not match the job")
         saved_sha = f.get("sha256")
         if (
             not isinstance(saved_sha, str)
@@ -74,10 +83,11 @@ def _validate_partial_file(partial, done, entries, plen):
         raise ValueError("invalid partial-file checkpoint")
     if partial.get("checksum") != _partial_checksum(partial):
         raise ValueError("partial-file checkpoint checksum does not match")
-    size = partial["offset"]
-    if partial["path"] != entries[len(done)][0] or not isinstance(size, int):
+    size, finished = partial["offset"], {f["path"] for f in done}
+    entry = next(entry for entry in entries if entry[0] not in finished)
+    if partial["path"] != entry[0] or not isinstance(size, int):
         raise ValueError("partial file does not match the job")
-    if size <= 0 or size >= entries[len(done)][1] or size % plen:
+    if size <= 0 or size >= entry[1] or size % plen:
         raise ValueError("invalid partial-file offset")
     if len(bytes.fromhex(partial["v1"])) != (size // plen) * 20:
         raise ValueError("invalid partial v1 hashes")
@@ -125,7 +135,9 @@ def load_progress(job, plen, proofs, name=None):
             case _:
                 raise ValueError("checkpoint version cannot be validated")
         entries = expected[-1]
-        _validate_completed_files(done, entries)
+        later = saved.get("later", [])
+        _validate_completed_files(done, later, entries)
+        done = done + later
         partial = saved.get("partial")
         if partial is not None:
             _validate_partial_file(partial, done, entries, plen)
@@ -139,6 +151,12 @@ def load_progress(job, plen, proofs, name=None):
 
 
 def save_files(job, plen, proofs, done, name=None, partial=None):
+    """done: the finished files in the order their block hashes were written. The ones after a gap are saved apart:
+    pf up to 0.3.16 takes "files" for the first files of the job, and does not know "later"."""
     if partial is not None:
         partial = {**partial, "checksum": _partial_checksum(partial)}
-    _write(files_path(name), {"job": _job_key(job, plen, proofs), "files": done, "partial": partial})
+    first = _in_order(done, [f["path"] for f in sorted_files(job["files"])])
+    saved = {"job": _job_key(job, plen, proofs), "files": done[:first], "partial": partial}
+    if done[first:]:
+        saved["later"] = done[first:]
+    _write(files_path(name), saved)

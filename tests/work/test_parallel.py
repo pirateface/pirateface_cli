@@ -1,11 +1,14 @@
 """One rescue lease, multiple streams. No network, account or user checkpoints."""
 
+import _thread
 import hashlib
 import io
+import json
 import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -61,7 +64,8 @@ class ParallelWork(unittest.TestCase):
             )
             proof = blocks.siblings([("a", 1), ("b", 0), ("c", 0)], self.plen)
         self.assertEqual(lease.done, self.total)
-        return result, proof, checkpoint.blocks_path(lane).read_bytes()
+        self.assertEqual(checkpoint.blocks_path(lane).stat().st_size, 32 * 40)  # 37 + 2 + 1 blocks, each once
+        return result, proof
 
     def test_out_of_order_streams_match_sequential_bytes_manifest_and_proofs(self):
         expected = self.build("serial", 1)
@@ -97,6 +101,97 @@ class ParallelWork(unittest.TestCase):
         self.assertEqual({call.args[2] for call in self.open.call_args_list}, {"b", "c"})
         for call in self.open.call_args_list:
             self.assertEqual(call.args[3], 0)
+
+    def finish_all_but(self, lane, *stuck, error=WorkUnreachable):
+        """A run in which every other file is finished before the stuck ones fail."""
+
+        def fails(url, headers, path, offset, size, connections):
+            if path in stuck:
+                while len(json.loads(checkpoint.files_path(lane).read_text())["files"] + self.later(lane)) < others:
+                    time.sleep(0.01)
+                raise error("no bytes")
+            yield self.data[path][offset:]
+
+        others = len(self.data) - len(stuck)
+        checkpoint.save_files(self.job, self.plen, True, [], lane)
+        with patch.object(hf_file, "Download", side_effect=fails), self.assertRaises(error):
+            self.build(lane, len(stuck) + 1)
+
+    def later(self, lane):
+        return json.loads(checkpoint.files_path(lane).read_text()).get("later", [])
+
+    def test_files_finished_after_a_stuck_one_are_kept_and_resume_with_any_number_of_threads(self):
+        for threads in (1, 2):
+            with self.subTest(threads=threads):
+                self.data = {"a": b"a" * 600001, "b": b"b" * 32768, "c": b"c" * 17}
+                expected, lane = self.build("serial", 1), f"stuck{threads}"
+                self.finish_all_but(lane, "b")
+                saved = json.loads(checkpoint.files_path(lane).read_text())
+                self.assertEqual(
+                    ([f["path"] for f in saved["files"]], [f["path"] for f in self.later(lane)]), (["a"], ["c"])
+                )
+                self.open.reset_mock()
+                self.assertEqual(self.build(lane, threads), expected)
+                self.assertEqual([call.args[2] for call in self.open.call_args_list], ["b"])
+
+    def test_a_partial_file_before_finished_ones_resumes_at_its_offset(self):
+        expected = self.build("serial", 1)
+        self.finish_all_but("gap", "a")
+        save = checkpoint.save_files
+
+        def interrupt(*args, **kwargs):
+            save(*args, **kwargs)
+            if kwargs.get("partial"):
+                raise KeyboardInterrupt
+
+        with patch.object(checkpoint, "save_files", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            self.build("gap", 1)
+        self.open.reset_mock()
+        self.assertEqual(self.build("gap", 1), expected)
+        self.assertEqual([call.args[2:4] for call in self.open.call_args_list], [("a", self.plen)])
+
+    def test_later_files_that_do_not_belong_to_the_job_are_discarded(self):
+        def path_twice(saved):
+            saved["later"][0] = saved["files"][0]
+
+        def unknown_path(saved):
+            saved["later"][0]["path"] = "z"
+
+        def other_size(saved):
+            saved["later"][0]["size"] += 1
+
+        def other_digest(saved):
+            saved["later"][0]["sha256"] = "0" * 64
+
+        for damage in (path_twice, unknown_path, other_size, other_digest):
+            with self.subTest(damage.__name__):
+                self.finish_all_but("bad", "b")
+                saved = json.loads(checkpoint.files_path("bad").read_text())
+                damage(saved)
+                checkpoint.files_path("bad").write_text(json.dumps(saved))
+                self.assertEqual(checkpoint.load_progress(self.job, self.plen, True, "bad"), ([], None))
+
+    def test_ctrl_c_does_not_wait_for_a_file_that_hangs(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def hangs(url, headers, path, offset, size, connections):
+            if path == "b":
+                threading.Timer(0.3, _thread.interrupt_main).start()
+                release.wait(30)
+            yield self.data[path][offset:]
+
+        started = time.monotonic()
+        with (
+            patch.object(hybrid, "STOP_SECONDS", 0.5),
+            patch.object(hf_file, "Download", side_effect=hangs),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.build("stop", 2)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(
+            [f["path"] for f in checkpoint.load_progress(self.job, self.plen, True, "stop")[0]], ["a", "c"]
+        )
 
     def test_existing_partial_resumes_at_piece_offset(self):
         try:

@@ -17,8 +17,7 @@ from pirateface import ui
 from pirateface._internal.atomic import write_bytes
 from pirateface.client import api
 from pirateface.client.files import files_in
-from pirateface.client.torrent.session import _get_session
-from pirateface.fleet import account, heartbeat, store
+from pirateface.fleet import account, hash_trees, heartbeat, store
 from pirateface.fleet.node import node_id
 from pirateface.fleet.rates import RateSnapshot
 from pirateface.fleet.runner import (
@@ -106,6 +105,7 @@ class Keeper:
     def start(self):
         self.adopt()
         account.start(self.handles)
+        hash_trees.watch(self.handles)
         _resume_held(self.fleet_dir, self.held, self.handles)
         beat = RateSnapshot(self.handles), self.node_id, self.name
         heartbeat.send(self.budget, self.entries, *beat)
@@ -252,7 +252,7 @@ class Keeper:
         verified = self._verified(infohash)
         if not all(path in verified and (root / path).is_file() for path, _, _ in files):
             if handle := self.handles.pop(infohash, None):
-                _get_session().remove_torrent(handle)
+                hash_trees.remove(handle)
             for path, size, _ in files:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 if not size:  # an empty file has no bytes to stream

@@ -19,8 +19,8 @@ import libtorrent as lt
 from pirateface import config, ui
 from pirateface._internal.key import KEY_FILE, read_key
 from pirateface.client.files import Unsafe, _relative, files_in
-from pirateface.client.torrent.session import _get_session, goodbye
-from pirateface.fleet import account, apply, heartbeat, plan
+from pirateface.client.torrent.session import goodbye
+from pirateface.fleet import account, apply, hash_trees, heartbeat, plan
 from pirateface.fleet.download import FetchError, Unusable, _torrent_params, fetch_model
 from pirateface.fleet.node import node_id
 from pirateface.fleet.plan import PlanFile, PlanModel
@@ -70,6 +70,7 @@ class Session:
     def resume(self, held):
         """At startup: what is held seeds again, and every torrent gets the account's tracker."""
         account.start(self.handles)
+        hash_trees.watch(self.handles)
         _resume_held(self.fleet_dir, held, self.handles)
 
     def keep_seeding(self, held):
@@ -99,7 +100,7 @@ class Session:
         handle = self.handles.pop(infohash, None)
         if handle is not None:
             with contextlib.suppress(Exception):
-                _get_session().remove_torrent(handle, lt.session.delete_partfile)
+                hash_trees.remove(handle, lt.session.delete_partfile)
 
 
 def client_of(args, fleet_dir):
@@ -520,7 +521,7 @@ def _resume_held(fleet_dir, held, handles):
             )
         atp.save_path = str(torrent_dir(fleet_dir, infohash))
         atp.flags |= lt.torrent_flags.default_dont_download
-        h = _get_session().add_torrent(atp)
+        h = hash_trees.add(atp)
         handles[infohash] = h
 
 

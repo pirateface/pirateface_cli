@@ -74,6 +74,8 @@ class StallClock:
             # ponytail: this also extends the deadline by the check time; a separate clock if that ever matters.
             self.start = self.last_change = now
             self.start_received = received
+        elif received < (self.last_received or 0):  # the torrent was added again, and counts from 0
+            self.start_received -= self.last_received - received
         if received != self.last_received:
             self.last_received, self.last_change = received, now
         elif now - self.last_change > config.STALL_TIMEOUT:

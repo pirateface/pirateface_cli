@@ -37,6 +37,7 @@ class LocalSite:
         test.addCleanup(self.released.set)
         self.sent = 0  # bytes of model files
         self.announced = False
+        self.peers = {}  # {info hash as announced: port on this machine}
         for number, (repo_id, files) in enumerate(models.items()):
             infohash = self._torrent(f"model-{number}", files)
             listing = [
@@ -90,7 +91,10 @@ class LocalSite:
                         self.close_connection = True
                         return None
                     site.announced = True
-                    return self.answer(200, b"d8:intervali1800e5:peers0:e")
+                    query = dict(part.split("=", 1) for part in self.path.partition("?")[2].split("&") if "=" in part)
+                    port = site.peers.get(urllib.parse.unquote_to_bytes(query["info_hash"]))
+                    peers = b"\x7f\0\0\x01" + port.to_bytes(2, "big") if port else b""
+                    return self.answer(200, lt.bencode({b"interval": 1800, b"peers": peers}))
                 if not self.path.startswith("/web/"):
                     return self.answer(404, b"")
                 data = (site.root / urllib.parse.unquote(self.path[1:])).read_bytes()

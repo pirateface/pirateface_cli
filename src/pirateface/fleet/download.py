@@ -12,8 +12,7 @@ from pirateface import config, ui
 from pirateface.client import alerts, api
 from pirateface.client.files import Unsafe, _file_index, files_in
 from pirateface.client.torrent.helpers import _pieces_for, _wait_until
-from pirateface.client.torrent.session import _get_session
-from pirateface.fleet import store
+from pirateface.fleet import hash_trees, store
 from pirateface.magnet import _CHECKING, _wait_download
 
 _V1 = re.compile(r"[0-9a-f]{40}")
@@ -75,7 +74,7 @@ def _torrent_params(model, saved=None):
     data = torrent_bytes(model, saved)
     if data:
         with contextlib.suppress(RuntimeError):
-            ti = lt.torrent_info(data)
+            ti = lt.torrent_info(hash_trees.with_layers(data, model.infohash))
             hashes = ti.info_hashes()
             if str(hashes.v1) == model.infohash or (hashes.has_v2() and str(hashes.v2) == model.infohash):
                 atp.ti = ti
@@ -107,7 +106,7 @@ def _open_handle(model, fleet_dir, handles):
     atp = _torrent_params(model)
     atp.save_path = str(store.torrent_dir(fleet_dir, model.infohash))
     atp.flags |= lt.torrent_flags.default_dont_download
-    h = _get_session().add_torrent(atp)
+    h = hash_trees.add(atp)
     handles[model.infohash] = h
     return h, True
 
@@ -119,7 +118,7 @@ def _wait_for_metadata(model, h, created, handles):
 
     def _no_metadata():
         if created:
-            _get_session().remove_torrent(h)
+            hash_trees.remove(h)
             handles.pop(model.infohash, None)
         raise FetchError(f"{model.repo_id}: no peer sent the file list in time")
 
@@ -131,7 +130,7 @@ def _refuse_unsafe(model, h, ti, handles):
     try:
         files_in(lt.bdecode(ti.info_section()))  # the refusal every download path shares
     except Unsafe as e:
-        _get_session().remove_torrent(h)
+        hash_trees.remove(h)
         handles.pop(model.infohash, None)
         raise FetchError(f"{model.repo_id}: {e}") from e
 

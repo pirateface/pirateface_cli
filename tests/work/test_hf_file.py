@@ -311,6 +311,13 @@ class Limits(HuggingFace):
             self.read()
         self.assertGreater(len(self.cdn.seen), 2)
 
+    def test_the_public_check_returns_the_paths_of_the_repo(self):
+        """The runner compares them with a job that an older pf saved."""
+        siblings = [{"rfilename": "a.bin"}, {"rfilename": "id_ed25519"}, {"rfilename": 1}, "junk"]
+        for data, names in (({"siblings": siblings}, ["a.bin", "id_ed25519"]), ({}, []), ({"siblings": None}, [])):
+            with self.subTest(data=data), mock.patch.object(hf_file, "request_json", return_value=(200, data)):
+                self.assertEqual(hf_file.ensure_public_repo("org/model", "main"), names)
+
     def test_a_retry_after_beyond_the_budget_is_not_waited_out(self):
         self.hub.always = (429, {"Retry-After": "60"})
         self.assertLess(self.give_up("rate limiting this run"), 1)

@@ -5,6 +5,7 @@ import _thread
 import contextlib
 import hashlib
 import http.server
+import importlib.metadata
 import io
 import os
 import socket
@@ -29,7 +30,8 @@ LINE = "The download from Hugging Face is stuck, trying another way"
 
 class Handler(http.server.BaseHTTPRequestHandler):
     """Answers with DATA, or with the server's next planned answer: an HTTP status with headers, "hangs" before
-    the first byte, "stops" halfway through the body, "drops" or "resets" the connection there, is "slow", "trickles", or is "cut" in a chunked body."""
+    the first byte, "stops" halfway through the body, "drops" or "resets" the connection there, is "slow", "trickles", is "cut" in a chunked body, or is
+    "unsized": it does not say its length."""
 
     def do_GET(self):
         server = self.server
@@ -54,7 +56,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             start, end = map(int, wanted.removeprefix("bytes=").split("-"))
         body = DATA[start : end + 1]
         self.send_response(206 if wanted else 200)
-        self.send_header("Content-Length", str(len(body)))
+        if plan != "unsized":
+            self.send_header("Content-Length", str(len(body)))
         if wanted:
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(DATA)}")
         self.end_headers()
@@ -93,11 +96,10 @@ class Xet:
     """hf_xet. fails: what the next reads do after 10,000 bytes, "stalls" until the session is aborted or "breaks"."""
 
     def __init__(self):
-        self.known = ["telemetry.enabled"]
         self.fails, self.reads, self.tokens, self.settings, self.aborted = [], [], [], {}, 0
 
     def XetConfig(self):
-        return SimpleNamespace(keys=lambda: self.known, with_config=lambda settings: settings)
+        return SimpleNamespace(with_config=lambda settings: settings)
 
     def XetFileInfo(self, digest, size):
         return digest, size
@@ -136,6 +138,7 @@ class HuggingFace(unittest.TestCase):
         self.hub.always = (302, self.redirect)
         self.xet = Xet()
         self.enterContext(mock.patch.dict(sys.modules, {"hf_xet": self.xet}))
+        self.version = self.enterContext(mock.patch.object(importlib.metadata, "version", return_value="1.7.0"))
         self.enterContext(
             mock.patch.dict(os.environ, {"HF_TOKEN": "secret", "no_proxy": "*", "HF_HUB_DISABLE_XET": ""})
         )
@@ -158,6 +161,7 @@ class HuggingFace(unittest.TestCase):
     def in_xet(self, host=None):
         self.auth = f"{host or self.address}/api/models/org/model/xet-read-token/abc"
         self.redirect |= {
+            "X-Linked-Size": str(len(DATA)),
             "X-Xet-Hash": "d1",
             "Link": f'<{self.auth}>; rel="xet-auth", <https://cas.test/>; rel="other"',
         }
@@ -245,6 +249,11 @@ class PlainLink(HuggingFace):
             ):
                 self.read(offset=offset, size=50_000)
 
+    def test_an_answer_longer_than_the_file_is_refused(self):
+        self.cdn.always = "unsized"
+        with self.assertRaisesRegex(WorkError, "f is more than 30000 bytes"):
+            self.read(size=30_000)
+
     def test_a_slow_download_may_take_longer_than_the_budget(self):
         self.cdn.always = "slow"
         with mock.patch.object(hf_file, "BUDGET", 0.7):
@@ -321,10 +330,43 @@ class XetFirst(HuggingFace):
         self.assertFalse(self.xet.settings["telemetry.enabled"])
         self.assertEqual((self.cdn.seen, self.xet.aborted), ([], 0))
 
-    def test_a_client_without_the_telemetry_setting_is_not_given_it(self):
-        self.xet.known = []
+    def test_a_client_that_is_too_old_or_of_unknown_version_is_not_used(self):
+        """hf_xet 1.6 freezes the whole process in a stall."""
+        missing = importlib.metadata.PackageNotFoundError("hf-xet")
+        for version in ("1.6.0", "1.6.99", "0.9.0", "", "junk", None, missing):
+            with self.subTest(version=version):
+                self.version.side_effect = [version]
+                self.xet.reads.clear()
+                self.assertEqual(self.read(), "")
+                self.assertEqual(self.xet.reads, [])
+        for version in ("1.7.0", "1.10.2", "2.0"):
+            with self.subTest(version=version):
+                self.version.side_effect = [version]
+                self.xet.reads.clear()
+                self.read()
+                self.assertEqual(len(self.xet.reads), 1)
+
+    def test_a_client_that_cannot_be_imported_is_not_used(self):
+        for error in (ImportError("no module"), OSError("wrong architecture"), RuntimeError("broken")):
+            finder = SimpleNamespace(find_spec=mock.Mock(side_effect=error))
+            with self.subTest(error=error), mock.patch.object(sys, "meta_path", [finder, *sys.meta_path]):
+                sys.modules.pop("hf_xet", None)
+                self.cdn.seen.clear()
+                self.assertEqual(self.read(), "")
+                self.assertEqual((self.xet.reads, len(self.cdn.seen)), ([], 1))
+
+    def test_a_file_of_another_size_is_refused_before_a_byte_is_read(self):
+        for real in (len(DATA) + 1000, len(DATA) - 1):
+            for offset in (0, 16384):
+                self.redirect["X-Linked-Size"] = str(real)
+                with self.subTest(real=real, offset=offset), self.assertRaisesRegex(WorkError, f"{real} bytes from"):
+                    self.read(offset=offset)
+        self.assertEqual((self.xet.reads, self.cdn.seen), ([], []))
+
+    def test_a_file_whose_size_the_redirect_does_not_say_takes_the_plain_link(self):
+        del self.redirect["X-Linked-Size"]
         self.read()
-        self.assertEqual((len(self.xet.reads), "telemetry.enabled" in self.xet.settings), (1, False))
+        self.assertEqual((self.xet.reads, len(self.cdn.seen)), ([], 1))
 
     def test_the_installed_client_takes_every_setting_and_has_telemetry_off(self):
         self.xet.XetConfig = hf_xet.XetConfig

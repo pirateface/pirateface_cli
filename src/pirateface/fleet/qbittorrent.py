@@ -53,6 +53,7 @@ POLL_SECONDS = 1.0
 RECHECK_START = 10.0  # how long qBittorrent may take to show that a recheck began
 PROBE_SECONDS = 60.0  # how long the check that qBittorrent shares the directory may take
 PARTS_SECONDS = 30.0  # how long qBittorrent may take to delete the part file of a torrent it removed
+APPLY_SECONDS = 30.0  # how long qBittorrent may take to apply new file priorities
 SEE_SECONDS = 10.0  # how long after its first bytes a file may take to show on disk
 CHECKING = ("checkingDL", "checkingUP", "checkingResumeData", "moving")
 BROKEN = ("error", "missingFiles")
@@ -310,7 +311,7 @@ class QBittorrentSession:
                 self._priority(h, idle, 0)
                 self._priority(h, wanted, 1)
                 self._limit_download(h)
-                self._run(h)
+                self._run_selected(h)
                 self._recheck_deleted(h, folder, pairs)
                 ui.banner(model.repo_id, len(pairs), total, "the Smart Seeding plan")
                 self._wait(h, folder, pairs, total)
@@ -671,7 +672,7 @@ class QBittorrentSession:
             self.qbt.call("torrents/recheck", {"hashes": h})
             print(f"[pirateface] smart-seed: {files[0].repo_id} lost files in qBittorrent; rechecking it")
         elif added or torrent.get("state") in STOPPED or not torrent.get("force_start"):
-            self._run(h)
+            self._run_selected(h)
 
     def _lacks_tracker(self, torrent, infohash):
         """True, once per run, for a torrent added before the account's tracker was known, or for another account."""
@@ -693,6 +694,25 @@ class QBittorrentSession:
     def _run(self, h):
         """Start in forced mode: qBittorrent's queue limits never hold a Smart Seeding torrent back."""
         self.qbt.call("torrents/setForceStart", {"hashes": h, "value": "true"})
+
+    def _run_selected(self, h):
+        """Start it once qBittorrent wants nothing but the pieces of the selected files. It applies priorities in the
+        background: started before that, it can download every other file too, into its part file and past the budget."""
+        piece_size = json.loads(self.qbt.call("torrents/properties?hash=" + h))["piece_size"]
+        pieces, last = 0, -1
+        for start, end in sorted(entry["piece_range"] for entry in self._files(h) if entry["priority"]):
+            pieces += max(0, end - max(start - 1, last))
+            last = max(last, end)
+        deadline = time.monotonic() + APPLY_SECONDS
+        while pieces:
+            rows = json.loads(self.qbt.call("torrents/info?hashes=" + h))
+            # With nothing left to download it is safe too; size then counts every file that is there, selected or not.
+            if rows and rows[0]["size"] > 0 and (not rows[0]["amount_left"] or rows[0]["size"] <= pieces * piece_size):
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError("qBittorrent did not apply the file selection; not started")
+            time.sleep(min(0.2, POLL_SECONDS))
+        self._run(h)
 
     def _limit_download(self, h):
         self.qbt.call("torrents/setDownloadLimit", {"hashes": h, "limit": self.max_down})

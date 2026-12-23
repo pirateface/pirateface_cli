@@ -113,6 +113,7 @@ class FakeQbt(QBittorrent):
             "tags": tags,
             "force_start": False,
             "downloaded": 0,
+            "amount_left": 1,
             "dlspeed": 0,
             "upspeed": 0,
         }
@@ -124,6 +125,10 @@ class FakeQbt(QBittorrent):
                 "size": fs.file_size(i),
                 "progress": 0.0,
                 "priority": 1,
+                "piece_range": [
+                    fs.file_offset(i) // ti.piece_length(),
+                    (fs.file_offset(i) + fs.file_size(i) - 1) // ti.piece_length(),
+                ],
             }
             for n, i in enumerate(real)
         ]
@@ -172,9 +177,15 @@ class FakeQbt(QBittorrent):
             return self.prefs
         if path == "torrents/info":
             wanted = set(filter(None, a.get("hashes", "").split("|")))
-            return [dict(r) for h, r in self.rows.items() if not wanted or h in wanted]
+            return [
+                {**row, "size": sum(e["size"] for e in self.files[h] if e["priority"])}
+                for h, row in self.rows.items()
+                if not wanted or h in wanted
+            ]
         if path == "torrents/files":
             return [dict(e) for e in self.files.get(a["hash"], [])]
+        if path == "torrents/properties":
+            return {"piece_size": lt.torrent_info(self.torrent_data[a["hash"]]).piece_length()}
         if path == "torrents/export":
             return self.torrent_data[a["hash"]]
         if path == "torrents/add":
@@ -316,6 +327,46 @@ class Fetch(Base):
         (limits,) = self.qbt.calls("torrents/setShareLimits")
         self.assertEqual(limits["ratioLimit"], "-1")
         self.assertEqual((add["ratioLimit"], add["seedingTimeLimit"], add["shareLimitAction"]), ("-1", "-1", "Default"))
+
+    def test_a_torrent_starts_only_once_the_file_selection_is_in_effect(self):
+        session = self.session()
+        looks = []
+
+        def late(path, a):  # the third look after the last selection is the first to show it
+            if path == "torrents/filePrio":
+                looks.clear()
+            elif path == "torrents/info":
+                looks.append(path)
+            elif path == "torrents/setForceStart":
+                self.assertGreaterEqual(len(looks), 3)
+            answer = FakeQbt.answer(self.qbt, path, a)
+            if path == "torrents/info" and len(looks) < 3:
+                return [{**row, "size": 10**9} for row in answer]
+            return answer
+
+        with mock.patch.object(self.qbt, "answer", side_effect=late):
+            session.fetch(_model(), _model().files[:1])
+        self.assertEqual(len(self.qbt.calls("torrents/setForceStart")), 1)
+
+    def test_a_stopped_torrent_with_every_file_there_starts_although_one_is_deselected(self):
+        session = self.session()
+        model = _model()
+        session.fetch(model, model.files)
+        h = next(iter(self.qbt.rows))
+        self.qbt.rows[h].update(state="stoppedUP", force_start=False, amount_left=0)
+        self.qbt.files[h][0]["priority"] = 0
+        answer = self.qbt.answer
+
+        def every_file(path, a):  # qBittorrent then counts the deselected file in size as well
+            result = answer(path, a)
+            return [{**row, "size": 10**9} for row in result] if path == "torrents/info" else result
+
+        with (
+            mock.patch.object(self.qbt, "answer", side_effect=every_file),
+            mock.patch.object(qbittorrent, "APPLY_SECONDS", 0),
+        ):
+            session.keep_seeding(_store([_held("a.bin"), _held("b.bin")]))
+        self.assertTrue(self.qbt.rows[h]["force_start"])
 
     def test_after_the_add_the_torrent_is_found_by_its_own_hash_not_the_whole_list(self):
         session = self.session()

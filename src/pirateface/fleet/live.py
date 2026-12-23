@@ -18,7 +18,6 @@ from pirateface.magnet import _CHECKING
 
 LOOK_SECONDS = 1
 PLAIN_SECONDS = 10 * 60
-_DOWNLOADING = (lt.torrent_status.downloading, lt.torrent_status.downloading_metadata)
 MODELS = 3  # the busiest ones are named
 
 
@@ -43,7 +42,7 @@ class Status:
         self.connected = 0
         for torrent in self.row["torrents"]:
             state = self.stats.statuses[torrent["infohash"]].state
-            if not (torrent["upload_Bps"] or torrent["download_Bps"] or state in _DOWNLOADING):
+            if not (torrent["upload_Bps"] or torrent["download_Bps"] or state == lt.torrent_status.downloading):
                 self.connected += torrent["peers"]
                 continue  # asking for the peers costs more than all the rest
             with contextlib.suppress(Exception):  # removed meanwhile
@@ -74,11 +73,15 @@ class Status:
         seen, whole = self.stats.statuses, [entry for entry in self.held.entries if not entry.partial]
         failed = [e for e in whole if e.infohash in seen and seen[e.infohash].errc.value()]
         checking = [e for e in whole if e.infohash in seen and seen[e.infohash].state in _CHECKING and e not in failed]
-        ready = [e for e in whole if e.infohash in seen and e not in checking and e not in failed]
+        # Without its .torrent, a peer has to send the file list before the files can be checked and offered.
+        unlisted = [e for e in whole if e.infohash in seen and not seen[e.infohash].has_metadata and e not in failed]
+        ready = [e for e in whole if e.infohash in seen and e not in checking + failed + unlisted]
         models = f"from {ui.many(len({e.repo_id for e in ready}), 'model')}"
         long = f" | checking {_files(checking)}" if checking else ""
+        long += f" | {ui.many(len(unlisted), 'file')} without a .torrent" if unlisted else ""
         long += f" | {ui.many(len(failed), 'file')} with a disk error" if failed else ""
         short = f", checking {len(checking)}" if checking else ""
+        short += f", {len(unlisted)} without a .torrent" if unlisted else ""
         short += f", {len(failed)} failed" if failed else ""
         running = f"running {self.running()}"
         return [
@@ -102,7 +105,7 @@ class Status:
     def down(self):
         """What we download right now, or why nothing and when pf looks again."""
         plan, now = self.stats.plan, "0 B/s"  # libtorrent's rate takes a while to fall to zero after the last download
-        if downloads := sum(status.state in _DOWNLOADING for status in self.stats.statuses.values()):
+        if downloads := sum(status.state == lt.torrent_status.downloading for status in self.stats.statuses.values()):
             return [f"{ui.size(self.row['download_Bps'])}/s, {ui.many(downloads, 'download')}"]
         if plan["next_plan_at"] is None:  # without a budget pf only waits, and never looks
             return [now if plan["phase"] == "waiting" else f"{now} | looking for new files"]
@@ -231,9 +234,9 @@ def shown(held, stats, redraw=True):
                 if redraw:
                     terminal.show()
                 elif time.monotonic() >= plain and status.row["torrents"]:
-                    plain += PLAIN_SECONDS
                     line = " | ".join(f"{label} {text}".strip() for label, text in status.rows(math.inf))
                     ui.say(f"[pirateface] smart-seed: {line}", sys.stderr)
+                    plain = time.monotonic() + PLAIN_SECONDS
             except Exception as e:  # what is shown must never take down a running seeder
                 end()
                 print(f"[pirateface] smart-seed: stopped showing the status: {e}", file=sys.stderr)

@@ -4,6 +4,7 @@ What a mistake here costs: a seeder that works looks dead, or says that it sends
 fills with lines that were meant to be redrawn.
 """
 
+import itertools
 import os
 import re
 import select
@@ -170,27 +171,54 @@ class OnATerminal(unittest.TestCase):
 
 
 class WithoutATerminal(unittest.TestCase):
-    def test_one_plain_line_for_each_interval(self):
-        seeder = Seeder(self, setup="from pirateface.fleet import live; live.PLAIN_SECONDS = 3")
-        final = r"\[pirateface\] smart-seed: seeding 2 files, 6\.0 MB, from 1 model \| running .+ \| up 0 B/s, nobody is downloading from you right now \| 0 B sent \| 0 peers connected \| down 0 B/s \| all downloads done, next check for new files in \d\d min"
+    def read(self, seeder, interval, lines, last=""):
+        """What pf printed until there are this many status lines and one of them matches last. No two may be closer
+        than the interval: how many there are depends on how long the download takes."""
         timer = threading.Timer(50, seeder.pf.kill)
         timer.start()
         self.addCleanup(timer.cancel)
-        shown, after = "", []  # how long pf had run at each status line; the download may take several of them
-        while len(after) < 2 or not re.search(final, shown):
+        shown, after = "", [0]  # how long pf had run at each status line
+        while len(after) <= lines or not re.search(last, shown):
             read = seeder.pf.stdout.readline().decode()
             self.assertTrue(read, shown)
             shown += read
             after += map(int, re.findall(r"\| running (\d+) s \|", read))
-        for number, seconds in enumerate(after, 1):
-            self.assertGreaterEqual(seconds, 3 * number, shown)
-        self.assertEqual(shown.count("running "), len(after), shown)  # none in another form
+        for before, seconds in itertools.pairwise(after):
+            self.assertGreaterEqual(seconds - before, interval, shown)
+        self.assertEqual(shown.count("running "), len(after) - 1, shown)  # none in another form
+        return shown
+
+    def test_one_plain_line_for_each_interval(self):
+        seeder = Seeder(self, setup="from pirateface.fleet import live; live.PLAIN_SECONDS = 3")
+        final = r"\[pirateface\] smart-seed: seeding 2 files, 6\.0 MB, from 1 model \| running .+ \| up 0 B/s, nobody is downloading from you right now \| 0 B sent \| 0 peers connected \| down 0 B/s \| all downloads done, next check for new files in \d\d min"
+        shown = self.read(seeder, 3, 2, final)
         self.assertNotRegex(shown, r"\x1b|\r(?!\n)|(?m:^ *(up|down)  )")  # nothing made to be redrawn
         seeder.pf.terminate()
         rest = seeder.pf.communicate()[0].decode()
         if os.name != "nt":  # there it ends without a word
             self.assertRegex(rest, r"seeded for .+, sent nothing: nobody downloaded")
             self.assertEqual(seeder.pf.returncode, -signal.SIGTERM)
+
+    def test_lines_due_while_no_torrent_was_open_are_not_printed_later(self):
+        site = LocalSite(self, {"org/one": {"one.bin": b"1", "x": b"x"}})
+        site.hold_torrents = True
+        seeder = Seeder(self, site=site, setup="from pirateface.fleet import live; live.PLAIN_SECONDS = 2")
+        threading.Timer(8, site.released.set).start()  # three lines are due by then
+        self.read(seeder, 2, 3)
+
+    def test_a_held_model_without_a_torrent_is_neither_seeded_nor_a_download(self):
+        site = LocalSite(self, {f"org/{name}": {f"{name}.bin": name.encode(), "x": b"x"} for name in ("one", "two")})
+        setup = "from pirateface.fleet import live; live.PLAIN_SECONDS = 1"
+        first = Seeder(self, site=site, setup=setup)
+        self.read(first, 1, 1, "seeding 4 files, .* all downloads done")
+        first.pf.kill()
+        first.pf.wait()
+        site.torrents.pop(f"/api/torrents/{site.models[0]['infohash']}.torrent")
+        seeding = (
+            r"seeding 2 files, .* from 1 model \| running \d+ s \| 2 files without a \.torrent \| up .* next check"
+        )
+        shown = self.read(Seeder(self, site=site, setup=setup), 1, 1, seeding)
+        self.assertNotRegex(shown, r"\d downloads?\b(?! failed)")
 
     def test_quiet_says_nothing_of_it(self):
         site = LocalSite(self, {"org/one": {"one.bin": b"1" * MB, "x": b"x"}})

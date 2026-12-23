@@ -80,6 +80,7 @@ class _Writer:
 class Keeper:
     def __init__(self, fleet_dir, held, budget, name):
         self.fleet_dir, self.held, self.budget, self.name = fleet_dir, held, budget, name
+        self.node_id = node_id(fleet_dir)
         self.lane = fleet_dir / STAGE / ("work" if name is None else f"work-{name}")
         self.stage = self.lane / "files"
         self.handles = {}
@@ -106,7 +107,7 @@ class Keeper:
         self.adopt()
         account.start(self.handles)
         _resume_held(self.fleet_dir, self.held, self.handles)
-        beat = RateSnapshot(self.handles), node_id(self.fleet_dir), self.name
+        beat = RateSnapshot(self.handles), self.node_id, self.name
         heartbeat.send(self.budget, self.entries, *beat)
         heartbeat.start(self.budget, self, *beat)
 

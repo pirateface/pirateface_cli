@@ -254,7 +254,7 @@ def _work_once(
     """Take one new job. Returns its result, or None if no job was queued."""
     options = {"threads": threads, "post": post, "keep": keep}
     control.current.get().publish("polling")
-    status, job = site.lease(key, name, max_bytes, post=post)
+    status, job = site.lease(key, name, max_bytes, node_id=keep.node_id if keep is not None else None, post=post)
     if status == 204:
         return None
     if status == 409:

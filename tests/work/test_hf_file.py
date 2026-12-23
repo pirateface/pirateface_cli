@@ -249,6 +249,14 @@ class PlainLink(HuggingFace):
             ):
                 self.read(offset=offset, size=50_000)
 
+    def test_a_redirect_whose_size_is_not_a_number_is_refused(self):
+        for linked in ("junk", "40960 bytes", "12.5", "1 2"):
+            with self.subTest(linked=linked):
+                self.redirect["X-Linked-Size"] = linked
+                with self.assertRaisesRegex(WorkError, "not a number"):
+                    self.read()
+        self.assertEqual((self.xet.reads, self.cdn.seen), ([], []))
+
     def test_an_answer_longer_than_the_file_is_refused(self):
         self.cdn.always = "unsized"
         with self.assertRaisesRegex(WorkError, "f is more than 30000 bytes"):

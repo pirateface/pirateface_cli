@@ -288,7 +288,14 @@ class Download:
                 e.close()
                 url = urllib.parse.urljoin(url, e.headers.get("Location"))
                 if urllib.parse.urlsplit(url)[:2] != host:
-                    self._check_size(int(e.headers.get("X-Linked-Size") or self.size))
+                    linked = e.headers.get("X-Linked-Size")
+                    try:
+                        size = int(linked) if linked else self.size
+                    except ValueError:
+                        raise WorkError(
+                            f"{self.path}: Hugging Face gave its size as {linked!r}, not a number."
+                        ) from None
+                    self._check_size(size)
                     self._link, self._source = url, _xet_source(e.headers, self.headers, host)
                     return None
         raise WorkError(f"{self.path}: Hugging Face redirected the download in a circle")

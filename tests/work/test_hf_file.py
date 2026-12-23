@@ -80,10 +80,13 @@ class Xet:
     """hf_xet. fails: what the next reads do after 10,000 bytes, "stalls" until the session is aborted or "breaks"."""
 
     def __init__(self):
+        self.known = ["telemetry.enabled"]
         self.fails, self.reads, self.tokens, self.settings, self.aborted = [], [], [], {}, 0
 
     def XetConfig(self):
-        return SimpleNamespace(with_config=lambda settings: settings)
+        config = mock.MagicMock(with_config=lambda settings: settings)
+        config.__contains__.side_effect = self.known.__contains__
+        return config
 
     def XetFileInfo(self, digest, size):
         return digest, size
@@ -291,6 +294,11 @@ class XetFirst(HuggingFace):
         self.assertEqual(self.xet.tokens, [(self.auth, "Bearer secret")])  # one session for both
         self.assertFalse(self.xet.settings["telemetry.enabled"])
         self.assertEqual((self.cdn.seen, self.xet.aborted), ([], 0))
+
+    def test_a_client_without_the_telemetry_setting_is_not_given_it(self):
+        self.xet.known = []
+        self.read()
+        self.assertEqual((len(self.xet.reads), "telemetry.enabled" in self.xet.settings), (1, False))
 
     def test_a_read_that_stalls_or_breaks_goes_on_with_the_plain_link(self):
         for fails in ("stalls", "breaks"):

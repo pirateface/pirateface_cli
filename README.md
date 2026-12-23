@@ -225,6 +225,8 @@ These settings also apply in Hugging Face hook mode, where no CLI flags are pars
 ## Development
 
 ```sh
+uv run pytest  # all tests, in parallel
+uv run python -m unittest tests.work.test_seed  # one module, class or test
 uv run --group dev ruff check
 ```
 

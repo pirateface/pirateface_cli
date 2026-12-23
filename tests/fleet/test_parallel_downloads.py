@@ -124,9 +124,9 @@ class ParallelDownloads(Case):
         self.until(lambda: site.held() == {"org/late"}, "the model that did not fail")
 
     def test_a_slow_model_lets_a_waiting_one_go_first_and_is_not_dropped_for_sharing_the_connection(self):
-        slow = {f"org/slow-{n}": 50_000 for n in range(4)}
-        site = LocalSite(self, {**{repo_id: _big(300_000) for repo_id in slow}, "org/quick": _files(1)}, slow=slow)
-        # 50 kB/s is under the 100 kB/s asked of a model, but over the quarter of it asked of four that share.
+        slow = {f"org/slow-{n}": 75_000 for n in range(4)}
+        site = LocalSite(self, {**{repo_id: _big(450_000) for repo_id in slow}, "org/quick": _files(1)}, slow=slow)
+        # 75 kB/s is under the 100 kB/s asked of a model, but over the quarter of it asked of four that share.
         setup = "from pirateface.fleet import download as d; d.MIN_RATE_WINDOW = 2; d.MIN_RATE_BPS = 100_000"
         self.start(site, setup=setup)
         self.until(lambda: "org/quick" in site.held(), "the waiting model")

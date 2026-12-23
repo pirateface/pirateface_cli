@@ -277,6 +277,7 @@ class CtrlC(Case):
         self.addCleanup(os.close, theirs)
         pf = self.start(site, terminal=theirs)
         self.read_until(pf, "Delete them?", terminal=ours)
+        time.sleep(0.5)  # into the wait for an answer: Python can miss a signal that comes just before it
         pf.send_signal(signal.SIGINT)
         self.assertEqual(pf.wait(10), 130)
         self.assertTrue(leftover.exists())

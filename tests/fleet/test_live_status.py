@@ -32,9 +32,6 @@ class Seeder:
     def __init__(self, test, columns=None, site=None, term="xterm", budget="1G", **options):
         self.test = test
         site = self.site = site or LocalSite(test, {"org/one": {"one.bin": os.urandom(6 * MB), "x": b"x"}})
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            self.port = free.getsockname()[1]
-        environ = {"PF_LISTEN": f"127.0.0.1:{self.port}", "TERM": term}
         terminal = None
         if columns:
             self.ours, terminal = os.openpty()
@@ -43,7 +40,7 @@ class Seeder:
             self.terminal = terminal
             self.screen, self.output = Screen(columns), ""
             self.set_columns(columns)
-        self.pf = site.pf_seed("--budget", budget, terminal=terminal, environ=environ, **options)
+        self.pf = site.pf_seed("--budget", budget, terminal=terminal, environ={"TERM": term}, **options)
         test.addCleanup(self.pf.wait)
         test.addCleanup(self.pf.kill)
 
@@ -62,7 +59,7 @@ class Seeder:
         atp = lt.load_torrent_buffer(torrent)
         atp.url_seeds, atp.save_path, atp.download_limit = [], str(self.site.root / "leecher"), MB // 20
         handle = session.add_torrent(atp)
-        handle.connect_peer(("127.0.0.1", self.port))
+        handle.connect_peer(("127.0.0.1", self.site.port))
         return session, handle
 
     def see(self, *patterns):
@@ -80,7 +77,7 @@ class Seeder:
 @unittest.skipIf(os.name == "nt", "needs a pseudo-terminal")
 class OnATerminal(unittest.TestCase):
     def test_idle_then_a_leecher_then_the_closing_line(self):
-        seeder = Seeder(self, columns=80)
+        seeder = Seeder(self, columns=80, tracker=True)  # which hears the port of pf
         seeder.see(
             HOLDING
             + "    up          "
@@ -100,6 +97,7 @@ class OnATerminal(unittest.TestCase):
         self.assertNotIn("leecher", shown)
         for once in ("    up  ", "    down  ", "pledged", "swarm   org/one"):
             self.assertEqual(len(re.findall(once, shown)), 1, shown)
+        seeder.site.released.set()  # the tracker answers the goodbye
         seeder.pf.send_signal(signal.SIGINT)
         shown = seeder.see(r"seeded for .+, sent 6\.0 MB to 1 leecher\n", "Stopped")
         self.assertNotIn("nobody", shown)

@@ -18,6 +18,7 @@ from tests.fleet.local_site import LocalSite, listening_session
 
 PIECE = 16 << 20
 UNWANTED = 32  # files of 8 GiB; the hash tree of each takes 32 MiB
+FEWER = 16  # enough of them to be added again before every hash is known
 WANTED = os.urandom(12 << 20)
 OFF = dict.fromkeys(("enable_dht", "enable_lsd", "enable_upnp", "enable_natpmp"), False) | {
     "listen_interfaces": "127.0.0.1:0"
@@ -30,15 +31,15 @@ def _root(hashes):
     return hashes[0]
 
 
-def _torrent(folder=b"m", wanted=WANTED):
-    """(info, piece layers) of a hybrid torrent of 256 GiB of which only model.bin exists anywhere."""
+def _torrent(folder=b"m", wanted=WANTED, unwanted=UNWANTED):
+    """(info, piece layers) of a hybrid torrent of 256 GiB by default, of which only model.bin exists anywhere."""
     tree, layers, files, pieces = (
         {},
         {},
         [],
-        os.urandom(20 * 512 * UNWANTED) + hashlib.sha1(wanted, usedforsecurity=False).digest(),
+        os.urandom(20 * 512 * unwanted) + hashlib.sha1(wanted, usedforsecurity=False).digest(),
     )
-    for number in range(UNWANTED):
+    for number in range(unwanted):
         name, hashes = b"big-%02d.bin" % number, [os.urandom(32) for _ in range(512)]
         layers[_root(hashes)] = b"".join(hashes)
         tree[name] = {b"": {b"length": 512 * PIECE, b"pieces root": _root(hashes)}}
@@ -58,9 +59,10 @@ def _anonymous(pid):
 
 
 class HashMemoryTests(unittest.TestCase):
-    def setUp(self):
+    def offer(self, unwanted):
+        """A site with a torrent of model.bin and this many other files, and a peer that has it."""
         self.site = LocalSite(self, {})
-        info, layers = _torrent()
+        info, layers = _torrent(unwanted=unwanted)
         full = lt.torrent_info(lt.bencode({b"info": info, b"piece layers": layers}))
         self.infohash = str(full.info_hashes().v1)
         self.bare = self.site.torrents[f"/api/torrents/{self.infohash}.torrent"] = lt.bencode({b"info": info})
@@ -79,8 +81,14 @@ class HashMemoryTests(unittest.TestCase):
     def close(self):
         del self.peer
 
+    def lift_the_limit(self):
+        """Once every hash is known, only the bytes of model.bin are left to wait for."""
+        for torrent in self.peer.get_torrents():
+            torrent.set_upload_limit(-1)
+
     @unittest.skipUnless(Path("/proc/self/status").exists(), "reads the memory of a process from /proc")
     def test_files_nobody_asked_for_cost_little_memory(self):
+        self.offer(UNWANTED)
         self.assertLess(self.seed(3), 800)  # 1024 MiB of trees, were they all kept
 
     @contextlib.contextmanager
@@ -97,7 +105,7 @@ class HashMemoryTests(unittest.TestCase):
             alerts.start_pump(session, debug=False)
             self.addCleanup(alerts.stop_pump)
             handle = hash_trees.add(params)
-            handle.prioritize_files([0] * UNWANTED + [4])
+            handle.prioritize_files([0] * FEWER + [4])
             handle.add_tracker({"url": "http://127.0.0.1:9/announce", "tier": 1})
             handles, first, deadline = {self.infohash: handle}, handle.raw, time.monotonic() + 90
             hash_trees.watch(handles)
@@ -106,37 +114,41 @@ class HashMemoryTests(unittest.TestCase):
                 if not handle.status().num_peers:
                     handle.connect_peer(("127.0.0.1", self.peer.listen_port()), 0, 0x80)  # 0x80: speaks v2
                 time.sleep(0.05)
+            self.lift_the_limit()
             yield session, handle, first
             handles.clear()
             hash_trees.remove(handle)
 
     def test_a_torrent_added_again_keeps_what_it_had(self):
+        self.offer(FEWER)
         with self.learning(128 << 20, self.site.root / "cache") as (session, handle, first):
             self.assertNotEqual(handle.raw, first)
-            self.assertEqual(handle.get_file_priorities(), [0] * UNWANTED + [4])
+            self.assertEqual(handle.get_file_priorities(), [0] * FEWER + [4])
             self.assertEqual([t["url"] for t in handle.trackers()], ["http://127.0.0.1:9/announce"])
             self.assertLess(handle.download_limit(), 1)  # not held back any more
             again = lt.bdecode(hash_trees.with_layers(self.bare, self.infohash))
-            self.assertEqual(len(again[b"piece layers"]), UNWANTED)
+            self.assertEqual(len(again[b"piece layers"]), FEWER)
             deadline = time.monotonic() + 60
-            while not handle.status().is_finished:
+            # Not from 0 again. libtorrent counts up once a second, so the end of the download may come first.
+            while not handle.status().is_finished or handle.status().all_time_download < len(WANTED) // 2:
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.05)
             alerts.flush_to_disk(handle)
-            self.assertGreaterEqual(handle.status().all_time_download, len(WANTED) // 2)  # not from 0 again
             self.assertEqual((self.site.root / "leech" / "m" / "model.bin").read_bytes(), WANTED)
             for flags in 0, 0x80:  # a v1 peer, a v2 peer
                 self.assertEqual(self.download(session.listen_port(), self.bare, flags), WANTED)
 
     def test_one_that_knows_its_hashes_after_the_wait_is_not_held_back(self):
+        self.offer(FEWER)
         with self.learning(128 << 20, self.site.root / "cache") as (_, handle, _):
             hash_trees.look_for_peers(handle)
             self.assertLess(handle.download_limit(), 1)
 
     def test_trees_go_when_the_hashes_cannot_be_saved(self):
+        self.offer(FEWER)
         (self.site.root / "file").write_bytes(b"")
         with self.learning(1 << 40, self.site.root / "file") as (_, handle, _):
-            trees = lt.bdecode(alerts.resume_data(handle))[b"trees"][:UNWANTED]
+            trees = lt.bdecode(alerts.resume_data(handle))[b"trees"][:FEWER]
             self.assertLessEqual(max(len(tree[b"hashes"]) for tree in trees), 512 * 32)  # a whole tree has 1023 more
 
     def download(self, port, torrent, flags):
@@ -146,7 +158,7 @@ class HashMemoryTests(unittest.TestCase):
         params.ti, params.save_path = lt.torrent_info(torrent), str(folder)
         params.flags |= lt.torrent_flags.default_dont_download
         handle, deadline = client.add_torrent(params), time.monotonic() + 30
-        handle.prioritize_files([0] * UNWANTED + [4])
+        handle.prioritize_files([0] * FEWER + [4])
         while handle.status().total_wanted_done != len(WANTED):
             self.assertLess(time.monotonic(), deadline)
             if not handle.status().num_peers:
@@ -159,7 +171,9 @@ class HashMemoryTests(unittest.TestCase):
     def seed(self, seconds):
         """Run pf seed --budget until model.bin is there and for that many seconds: the most memory it had, in MiB."""
         started, most, arrived = time.monotonic(), 0, None
-        pf = self.site.pf_seed(tracker=True)
+        # Below LIMIT the last trees go once no more came for this long.
+        quiet = "from pirateface.fleet import hash_trees; hash_trees.QUIET_SECONDS = 2"
+        pf = self.site.pf_seed(tracker=True, setup=quiet)
         try:
             while not arrived or time.monotonic() - arrived < seconds:
                 self.assertIsNone(pf.poll())
@@ -170,6 +184,8 @@ class HashMemoryTests(unittest.TestCase):
                     p.read_bytes() == WANTED for p in self.site.root.glob("**/m/model.bin") if "peer" not in p.parts
                 ):
                     arrived = time.monotonic()
+                if any(self.site.root.glob("cache/**/piece-layers/*")):
+                    self.lift_the_limit()
                 time.sleep(0.05)
         finally:
             pf.kill()

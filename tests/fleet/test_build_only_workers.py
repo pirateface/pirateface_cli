@@ -88,7 +88,9 @@ class BuildOnlyWorkers(unittest.TestCase):
             node = json.loads((folder / "node.json").read_text())["node_id"]
             self.workers.append(SimpleNamespace(name=running.name, folder=folder.name, node=node))
             beside = self.besides.pop()
-            wait(running, 0.0001)
+            for _ in range(10):  # one step of the Windows clock can end the interval before the turn
+                if not running.ready:
+                    wait(running, 0.0001)
             beside()
             raise KeyboardInterrupt
 

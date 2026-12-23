@@ -457,6 +457,7 @@ class CommandPath(unittest.TestCase):
             mock.patch.object(command.package, "seeds_folder", return_value="acme--model"),
             mock.patch.object(command.package, "link_existing", return_value=link),
             mock.patch.object(command.package, "clear_links", side_effect=clear),
+            mock.patch.object(QBittorrent, "_RECHECK_START_GRACE", 0.01),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             command.seed_listed("acme/model", pathlib.Path(tmp) / "src", "pfct_" + "0" * 32)

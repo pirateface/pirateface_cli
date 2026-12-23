@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,14 @@ class SeedWhatIsBuilt(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
         self.fleet = root / "fleet"
+        resume = keep._resume_held
+
+        def resume_and_check(fleet_dir, held, handles):
+            """libtorrent has the held files open while it checks them, and Windows lets no other take their place."""
+            resume(fleet_dir, held, handles)
+            while any(fleet._checking(handle) for handle in handles.values()):
+                time.sleep(0.01)
+
         self.session = listening_session({"listen_interfaces": "127.0.0.1:0", "enable_dht": False, "enable_lsd": False})
         for target, name, value in (
             (checkpoint, "STATE_FILE", root / "work-lease.json"),
@@ -38,6 +47,7 @@ class SeedWhatIsBuilt(unittest.TestCase):
             (site, "request", self.site),
             (hf_file, "Download", self.hugging_face),
             (hf_file, "ensure_public_repo", Mock()),
+            (keep, "_resume_held", resume_and_check),
             (heartbeat, "send", Mock()),
             (heartbeat, "start", Mock()),
             (account, "start", Mock()),
@@ -90,8 +100,19 @@ class SeedWhatIsBuilt(unittest.TestCase):
         args = SimpleNamespace(budget=budget, dir=str(self.fleet), build=build, max_down=None, max_up=None)
         args.max_size = max_size
         args.stats_dir, args.unrecorded, args.name = None, "delete", None
+        wait = builder.Builder.wait
+
+        def with_a_turn(running, seconds):
+            """The interval is so short that one step of the Windows clock can end it before anything is built."""
+            before = running.ready
+            for _ in range(10):
+                wait(running, seconds)
+                if running.ready != before or before > time.monotonic():
+                    break
+
         # The first answer is applied twice: at the start, and again when the next one is asked for.
         with (
+            patch.object(builder.Builder, "wait", with_a_turn),
             patch.object(smart_plan, "fetch", side_effect=[plans[0], *plans, KeyboardInterrupt]) as fetch,
             patch.object(fleet, "POLL_SECONDS", 0.0001),
             self.assertRaises(KeyboardInterrupt),
@@ -208,16 +229,16 @@ class SeedWhatIsBuilt(unittest.TestCase):
         self.data = {"a": b"c" * 600001, "b": b"d" * 600001}
         args = SimpleNamespace(budget=0, dir=str(self.fleet), build=True, max_size=None, max_down=None, max_up=None)
         args.stats_dir, args.unrecorded, args.name = None, None, None
-        turn = builder.Builder.wait
+        turn = builder.Builder._turn
 
-        def once(running, seconds):
-            turn(running, 0.0001)
+        def once(running):
+            turn(running)
             raise KeyboardInterrupt
 
         self.repo = "org/next"
         with (
             patch.object(smart_plan, "fetch") as fetch,
-            patch.object(builder.Builder, "wait", once),
+            patch.object(builder.Builder, "_turn", once),
             self.assertRaises(KeyboardInterrupt),
         ):
             fleet.run(args)

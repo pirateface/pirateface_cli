@@ -21,7 +21,8 @@ from tests.fleet.local_site import LocalSite
 from tests.fleet.screen import Screen
 
 MB = 1_000_000
-IDLE = "nobody is downloading from you right now | 0 peers connected"
+IDLE = "0 B/s, nobody is downloading | 0 B sent | 0 peers connected"
+HOLDING = r"\n    seeding     2 files, 6\.0 MB, from 1 model \| running \d+ s\n"
 
 
 class Seeder:
@@ -38,6 +39,7 @@ class Seeder:
             self.ours, terminal = os.openpty()
             test.addCleanup(os.close, self.ours)
             test.addCleanup(os.close, terminal)
+            self.terminal = terminal
             self.screen, self.output = Screen(columns), ""
             self.set_columns(columns)
         self.pf = site.pf_seed("--budget", budget, terminal=terminal, environ=environ, **options)
@@ -77,20 +79,23 @@ class Seeder:
 class OnATerminal(unittest.TestCase):
     def test_idle_then_a_leecher_then_the_closing_line(self):
         seeder = Seeder(self, columns=80)
-        shown = seeder.see(
-            r"seeding 2 files, 6\.0 MB, from 1 model \| up \d+ s \| 0 B sent", re.escape(IDLE), "nothing sent yet"
+        seeder.see(
+            HOLDING
+            + "    up          "
+            + re.escape(IDLE)
+            + r"\n    down        0 B/s \| all downloads done, next check"
         )
-        self.assertNotIn("last upload", shown)
         session = seeder.leech()
         shown = seeder.see(
-            r"sending [\d.]+ [kM]B/s to 1 leecher \| 1 peer connected", r"org/one  [\d.]+ [kM]B/s to 1\n?"
+            HOLDING + r"    up          [\d.]+ [kM]B/s to 1 leecher \| .* sent \| 1 peer connected\n"
+            r"    down        0 B/s \| .*\n {16}org/one  [\d.]+ [kM]B/s to 1$"
         )
         self.assertNotIn("nobody", shown)
         seeder.see(r"\| 6\.0 MB sent")
         del session
-        shown = seeder.see(re.escape(IDLE), r"last upload \d+ s ago")
+        shown = seeder.see(r"up          0 B/s, nobody is downloading \| 6\.0 MB sent, last \d+ s ago")
         self.assertNotIn("leecher", shown)
-        for once in ("up \\d", "pledged", "swarm   org/one"):
+        for once in ("    up  ", "    down  ", "pledged", "swarm   org/one"):
             self.assertEqual(len(re.findall(once, shown)), 1, shown)
         seeder.pf.send_signal(signal.SIGINT)
         shown = seeder.see(r"seeded for \d+ s, sent 6\.0 MB to 1 leecher\n", "Stopped")
@@ -100,7 +105,7 @@ class OnATerminal(unittest.TestCase):
         files = {f"org/{name}": {f"{name}.bin": os.urandom(20 * MB), "x": b"x"} for name in ("one", "two")}
         site = LocalSite(self, files, slow=dict.fromkeys(files, 2 * MB))
         seeder = Seeder(self, columns=100, site=site)
-        shown = seeder.see(r"model-0 .* MB/s\n(.*\n)*model-1 .* [1-9][\d.]* MB/s", "peers? connected")
+        shown = seeder.see(r"down        [\d.]+ MB/s, 2 downloads\nmodel-0 .* MB/s\nmodel-1 .* [1-9][\d.]* MB/s")
         self.assertIn("0 peers connected", shown)
         self.assertNotRegex(seeder.output, r"[1-9]\d* peers? connected")  # nor before the first bytes came
         self.assertEqual(shown.count("files ·"), 2, shown)
@@ -118,24 +123,43 @@ class OnATerminal(unittest.TestCase):
                 self.assertRegex(shown, r"(?m)^\[pirateface\] smart-seed: 1 more wanted file")
                 if term == "xterm":
                     shown = seeder.see(
-                        r"seeding 4 files, 4\.0 MB, from 4 models",
-                        r"\nbudget full, all downloads done \| next check for new files in \d\d min$",
+                        r"seeding     4 files, 4\.0 MB, from 4 models",
+                        r"\n    down        0 B/s \| budget full, next check for new files in \d\d min$",
                     )
                 self.assertNotIn("files ·", shown)
 
     def test_a_narrower_window_leaves_nothing_behind(self):
-        seeder = Seeder(self, columns=100)
+        seeder = Seeder(self, columns=80)
         seeder.see(re.escape(IDLE))
         seeder.set_columns(40)
-        shown = seeder.see(r"nobody is downloading from you right\.\.\.")
+        shown = seeder.see(r"0 B/s, nobody is dow\.\.\.")
         self.assertEqual(len(re.findall("nobody", shown)), 1, shown)
-        self.assertEqual(len(re.findall(r"seeding 2 files", shown)), 1, shown)
+        self.assertEqual(len(re.findall(r"seeding     2 files", shown)), 1, shown)
+
+    def test_a_terminal_that_takes_no_output_does_not_keep_pf_alive(self):
+        import termios
+
+        seeder = Seeder(self, columns=80)
+        seeder.see(re.escape(IDLE))
+        termios.tcflow(seeder.terminal, termios.TCOOFF)  # what Ctrl-S does
+        time.sleep(2.5)  # the next redraw waits in there now
+        seeder.pf.terminate()
+        self.assertEqual(seeder.pf.wait(10), -signal.SIGTERM)
+
+    def test_an_error_in_the_closing_line_changes_nothing_about_the_stop(self):
+        seeder = Seeder(self, columns=80, setup="from pirateface.fleet import live; live.Status.closing = None")
+        seeder.see(re.escape(IDLE))
+        seeder.pf.send_signal(signal.SIGINT)
+        shown = seeder.see(r"\nStopped\.")
+        self.assertNotIn("Traceback", shown)
+        self.assertNotIn("nobody", shown)
+        self.assertEqual(seeder.pf.wait(10), 130)
 
 
 class WithoutATerminal(unittest.TestCase):
     def test_one_plain_line_at_a_time(self):
         seeder = Seeder(self, setup="from pirateface.fleet import live; live.PLAIN_SECONDS = 3")
-        line = rf"\[pirateface\] smart-seed: seeding 2 files, 6\.0 MB, from 1 model \| up \d+ s \| 0 B sent \| {re.escape(IDLE)} \| nothing sent yet \| all downloads done \| next check"
+        line = r"\[pirateface\] smart-seed: seeding 2 files, 6\.0 MB, from 1 model \| running \d+ s \| up 0 B/s, nobody is downloading from you right now \| 0 B sent \| 0 peers connected \| down 0 B/s \| all downloads done, next check"
         timer = threading.Timer(30, seeder.pf.kill)
         timer.start()
         self.addCleanup(timer.cancel)
@@ -145,7 +169,7 @@ class WithoutATerminal(unittest.TestCase):
             self.assertTrue(read, shown)
             shown += read
         self.assertNotIn("\x1b", shown)
-        self.assertEqual(shown.count("| up "), 1, shown)
+        self.assertEqual(shown.count("| running "), 1, shown)
         seeder.pf.terminate()
         rest = seeder.pf.communicate()[0].decode()
         if os.name != "nt":  # there it ends without a word

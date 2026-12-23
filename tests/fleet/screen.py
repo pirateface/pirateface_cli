@@ -16,9 +16,10 @@ class Screen:
         for number, command, back, newline, char in _PART.findall(text):
             if command == "A":
                 self.row = max(self.row - int(number or 1), 0)
-            elif command == "J":
-                self.lines[self.row :] = [self.lines[self.row][: self.column]]
+            elif command == "K" and number == "2":
+                self.lines[self.row] = ""
             elif command:
+                # Not J, which erases downwards: tmux may keep a copy of what it erases.
                 assert command == "m", f"unknown terminal command {command}"
             elif back:
                 self.column = 0

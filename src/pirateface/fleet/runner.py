@@ -297,7 +297,7 @@ def _count(entries):
 
 
 def _say_seeding(kept, held, handles):
-    """Say once that the kept files are seeded, when the client has checked them all."""
+    """Say once that others can download the kept files, when the client has checked them all."""
     checked = {}
     while waiting := {entry.infohash for entry in kept} & handles.keys() - checked.keys():
         time.sleep(2)
@@ -306,7 +306,8 @@ def _say_seeding(kept, held, handles):
                 checked[infohash] = files
     whole = [entry for entry in kept if entry in held.entries and checked.get(entry.infohash, {}).get(entry.path)]
     if whole:
-        ui.say(f"[pirateface] smart-seed: seeding the {_count(whole)} kept from the last run")
+        ready = f"from the last run {'is' if len(whole) == 1 else 'are'} checked and ready for others to download"
+        ui.say(f"[pirateface] smart-seed: {_count(whole)} {ready}")
 
 
 def _unfinished(held):

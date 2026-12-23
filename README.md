@@ -142,7 +142,7 @@ With `--once`, errors that normally trigger `retrying` end the run as `failed`. 
 
 ## What Smart Seeding is doing
 
-In a terminal, `pf seed --budget` keeps a few lines at the bottom that say what is seeded, how fast bytes leave, how many leechers take them right now, and for which models. Once everything is downloaded they say so, and when pf looks for new files again. Without a terminal it prints one line every 10 minutes on stderr. When it stops, it says how long it ran, how much it sent and to how many leechers. Two leechers behind one address count as one. `PF_QUIET=1` turns this off. With `--build` you get the plain lines; with `--client qbittorrent`, qBittorrent shows its transfers itself.
+In a terminal, `pf seed --budget` keeps three rows at the bottom: `seeding` says what others can get from you, `up` how fast bytes leave and how many leechers take them right now, `down` how fast you download, or when pf looks for new files again. The models being pulled are named below them. Without a terminal it prints one line every 10 minutes on stderr. When it stops, it says how long it ran, how much it sent and to how many leechers. Two leechers behind one address count as one. `PF_QUIET=1` turns this off. With `--build` you get the plain lines; with `--client qbittorrent`, qBittorrent shows its transfers itself.
 
 ## Live Smart Seeding statistics
 

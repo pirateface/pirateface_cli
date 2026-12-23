@@ -7,6 +7,8 @@ import hashlib
 import http.server
 import io
 import os
+import socket
+import struct
 import sys
 import threading
 import time
@@ -27,12 +29,15 @@ LINE = "The download from Hugging Face is stuck, trying another way"
 
 class Handler(http.server.BaseHTTPRequestHandler):
     """Answers with DATA, or with the server's next planned answer: an HTTP status with headers, "hangs" before
-    the first byte, "stops" halfway through the body, "drops" the connection there, is "slow", or "trickles"."""
+    the first byte, "stops" halfway through the body, "drops" or "resets" the connection there, is "slow", "trickles", or is "cut" in a chunked body."""
 
     def do_GET(self):
         server = self.server
         server.seen.append((self.path, self.headers["Range"], self.headers["Authorization"]))
         plan = server.plan.pop(0) if server.plan else server.always
+        if plan == "cut":
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5000\r\n" + DATA[:20480][:10_000])
+            return
         if plan == "hangs":
             server.released.wait(20)
             return
@@ -63,7 +68,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(bytes([byte]))
                 time.sleep(0.05)
             return
-        self.wfile.write(body[: len(body) // 2] if plan in ("stops", "drops") else body)
+        self.wfile.write(body[: len(body) // 2] if plan in ("stops", "drops", "resets") else body)
+        if plan == "resets":
+            self.wfile.flush()
+            self.connection.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0)
+            )
+            self.connection.close()
         if plan == "stops":
             server.released.wait(20)
 
@@ -193,6 +204,21 @@ class PlainLink(HuggingFace):
         self.cdn.plan = ["drops", "stops"]
         self.assertEqual(self.read(), "")
         self.assertEqual(self.ranges(self.cdn), [None, "bytes=20480-40959", "bytes=30720-40959"])
+
+    def test_a_reset_or_a_chunked_body_cut_short_goes_on(self):
+        for plan in ("resets", "cut"):
+            with self.subTest(plan):
+                self.cdn.seen.clear()
+                self.cdn.plan = [plan]
+                self.read()
+                self.assertEqual(len(self.cdn.seen), 2)
+
+    def test_only_a_file_larger_than_a_piece_takes_ranges(self):
+        for piece, count in ((len(DATA) + 1, 1), (len(DATA), 1), (len(DATA) - 1, 2)):
+            with self.subTest(piece=piece), mock.patch.object(hf_file, "PIECE", piece):
+                self.cdn.seen.clear()
+                self.read()
+                self.assertEqual((len(self.cdn.seen), None in self.ranges(self.cdn)), (count, count == 1))
 
     def test_a_link_that_is_refused_is_replaced_once(self):
         self.cdn.plan = [(503, {}), (403, {})]

@@ -136,15 +136,15 @@ def _refuse_unsafe(model, h, ti, handles):
         raise FetchError(f"{model.repo_id}: {e}") from e
 
 
-def _match_plan_files(model, files, ti):
-    """Pair each plan file with its torrent file index, skipping files the torrent does not name."""
+def _match_plan_files(model, files, find):
+    """Pair each plan file with find(its path), its place in the torrent, skipping files the torrent does not name."""
     pairs = []
     for file in files:
-        i = _file_index(ti, file.path)
-        if i is None:
+        found = find(file.path)
+        if found is None:
             print(f"[pirateface] smart-seed: {model.repo_id} has no file {file.path} in its torrent; skipped")
             continue
-        pairs.append((file, i))
+        pairs.append((file, found))
     if not pairs:
         raise FetchError(f"{model.repo_id}: none of the plan's files are in its torrent")
     return pairs
@@ -171,21 +171,23 @@ def _stall_error(model, fleet_dir, h, ti, pairs, cause):
         h.prioritize_files([0] * ti.num_files())
         h.prioritize_pieces([0] * ti.num_pieces())
     progress = h.file_progress(lt.torrent_handle.piece_granularity)
-    fs = ti.files()
-    placed = tuple(file for file, i in pairs if progress[i] >= fs.file_size(i))
-    placed_paths = {file.path for file in placed}
+    sizes = ti.files()
+    folder = store.torrent_dir(fleet_dir, model.infohash) / ti.name()
+    states = [(file, progress[i], progress[i] >= sizes.file_size(i)) for file, i in pairs]
+    return _incomplete(f"{model.repo_id}: {cause}", folder, states, h.status().state in _CHECKING)
+
+
+def _incomplete(cause, folder, states, checking):
+    """The FetchError for a fetch that ended early, with the files already whole and the partials on disk.
+    states: (plan file, bytes verified, whether it is whole). While its files are still being checked their bytes are
+    unknown, not partial: no partial is recorded this cycle."""
+    placed = tuple(file for file, _, whole in states if whole)
     partials = []
-    # A file still being checked has unknown bytes, not partial ones: record nothing for it this cycle.
-    checking = h.status().state in _CHECKING
-    for file, i in [] if checking else pairs:
-        if file.path in placed_paths:
-            continue
-        partial_file = store.torrent_dir(fleet_dir, model.infohash) / ti.name() / file.path
-        size = _partial_size(partial_file, progress[i])
-        if size > 0:
+    for file, verified, whole in [] if checking else states:
+        if not whole and (size := _partial_size(folder / file.path, verified)) > 0:
             partials.append((file, size))
-    error = FetchError(f"{model.repo_id}: {cause}; {len(placed)} of {len(pairs)} files are on disk")
-    error.torrent_name = ti.name()
+    error = FetchError(f"{cause}; {len(placed)} of {len(states)} files are on disk")
+    error.torrent_name = folder.name
     error.placed = placed
     error.partials = tuple(partials)
     return error
@@ -201,7 +203,7 @@ def fetch_model(model, files, fleet_dir, handles):
     _wait_for_metadata(model, h, created, handles)
     ti = h.torrent_file()
     _refuse_unsafe(model, h, ti, handles)
-    pairs = _match_plan_files(model, files, ti)
+    pairs = _match_plan_files(model, files, lambda path: _file_index(ti, path))
     indices, total = _prioritise(model, h, ti, pairs)
     try:
         _wait_download(

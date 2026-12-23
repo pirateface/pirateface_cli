@@ -23,7 +23,16 @@ from pirateface.seed.clients.common import (
     warn_plain_http,
 )
 
+# Options > Advanced > Always announce ...
+ANNOUNCE_ALL = {
+    "announce_to_all_trackers": "to all trackers in a tier",
+    "announce_to_all_tiers": "to all tiers",
+}
 REFUSED = "qBittorrent refused the login: check QBT_USER and QBT_PASS"
+
+
+class NotJson(ConnectionError, ValueError):
+    """An answer that is not qBittorrent's, such as a proxy's error page."""
 
 
 def _field(boundary, name, *, filename=None, content_type=None):
@@ -124,20 +133,26 @@ class QBittorrent:
         except http.client.HTTPException as error:  # stopped halfway through an answer: no OSError, unlike the rest
             raise ConnectionError(f"qBittorrent broke off its answer: {error!r}") from error
 
+    def read(self, path, timeout=30):
+        """A Web API call that answers with JSON."""
+        answer = self.call(path, timeout=timeout)
+        try:
+            return json.loads(answer)
+        except ValueError as e:
+            raise NotJson(f"the answer to {path.partition('?')[0]} is not qBittorrent's; is a proxy in between?") from e
+
     def torrents(self, timeout=30):
-        return json.loads(self.call("torrents/info", timeout=timeout))
+        return self.read("torrents/info", timeout)
 
     def trackers(self, h, timeout=30):
-        return [
-            x["url"] for x in json.loads(self.call("torrents/trackers?hash=" + h, timeout=timeout)) if "://" in x["url"]
-        ]
+        return [x["url"] for x in self.read("torrents/trackers?hash=" + h, timeout) if "://" in x["url"]]
 
     def torrents_named(self, name):
         """(save folder, tracker URLs, file paths inside the torrent) of each torrent called name."""
         found = []
         for t in self.torrents():
             if t["name"] == name:
-                files = json.loads(self.call("torrents/files?hash=" + t["hash"]))
+                files = self.read("torrents/files?hash=" + t["hash"])
                 paths = [f["name"].removeprefix(name + "/") for f in files]
                 found.append((t["save_path"], self.trackers(t["hash"]), paths))
         return found
@@ -168,9 +183,7 @@ class QBittorrent:
         wanted = {str(i).casefold() for i in ids if str(i).strip("0")}
         if not wanted:
             return None
-        found = json.loads(
-            self.call("torrents/info?hashes=" + "|".join(urllib.parse.quote(i, safe="") for i in sorted(wanted)))
-        )
+        found = self.read("torrents/info?hashes=" + "|".join(urllib.parse.quote(i, safe="") for i in sorted(wanted)))
         return next(
             (
                 t
@@ -378,27 +391,26 @@ class QBittorrent:
         self.ensure_announce_all()
         self.call("torrents/addTrackers", {"hash": h, "urls": url})
 
-    def ensure_announce_all(self):
-        """Announce to every tracker in every tier. qBittorrent's default stops at the first tracker that
-        answers, so a keyed tracker added after the site ones would never hear from it. This changes a
-        qBittorrent setting for every torrent, so it asks first (-y answers yes). True if it changed."""
+    def ensure_announce_all(self, settings=tuple(ANNOUNCE_ALL)):
+        """Announce to every tracker in every tier. qBittorrent can stop at the first tracker that answers, so a
+        keyed tracker added after the site ones would never hear from it. This changes a qBittorrent setting for every
+        torrent, so it asks first (-y answers yes). settings: the ones needed; a keyed tracker alone on its tier needs
+        only announce_to_all_tiers. True if it changed."""
         from pirateface.seed import user  # user imports this module
 
-        prefs = json.loads(self.call("app/preferences"))
-        if not (prefs.get("announce_to_all_trackers") and prefs.get("announce_to_all_tiers")):
-            print(
-                "    qBittorrent announces to the first tracker that answers, so your seeding tracker would not\n"
-                "    hear from it. pf can turn on Options > Advanced > Always announce to all trackers in a tier /\n"
-                "    to all tiers. This applies to every torrent in qBittorrent."
-            )
-            if not user.YES and user.ask("    Type yes to change it: ") != "yes":
-                raise user.SeedError("qBittorrent settings left unchanged")
-            self.call(
-                "app/setPreferences",
-                {"json": json.dumps({"announce_to_all_trackers": True, "announce_to_all_tiers": True})},
-            )
-            return True
-        return False
+        prefs = self.read("app/preferences")
+        if all(prefs.get(key) for key in settings):
+            return False
+        names = " /\n    ".join(ANNOUNCE_ALL[key] for key in settings)
+        print(
+            "    qBittorrent announces to the first tracker that answers, so your seeding tracker would not\n"
+            f"    hear from it. pf can turn on Options > Advanced > Always announce {names}. "
+            "This applies to every torrent in qBittorrent."
+        )
+        if not user.YES and user.ask("    Type yes to change it: ") != "yes":
+            raise user.SeedError("qBittorrent settings left unchanged")
+        self.call("app/setPreferences", {"json": json.dumps(dict.fromkeys(settings, True))})
+        return True
 
     def update_trackers(self, mine):
         extra = (

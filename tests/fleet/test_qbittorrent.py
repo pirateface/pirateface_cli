@@ -549,7 +549,7 @@ class Trackers(Base):
             patch.start()
             self.addCleanup(patch.stop)
         self.answer = self.MINE
-        self.on = {"announce_to_all_trackers": True, "announce_to_all_tiers": True}
+        self.on = {"announce_to_all_tiers": True}
 
     def tiers(self, data):
         return [[url.decode() for url in tier] for tier in lt.bdecode(data)[b"announce-list"]]

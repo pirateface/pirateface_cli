@@ -56,6 +56,37 @@ def _wait_metadata(h):
     _wait_until(lambda: h.status().has_metadata, config.METADATA_TIMEOUT, _timeout, sleep=0.2)
 
 
+class StallClock:
+    """When a download counts as stuck: no new payload for STALL_TIMEOUT and, for Smart Seeding, an average below
+    min_rate_bps once min_rate_window has passed, or a total past deadline_seconds."""
+
+    def __init__(self, received, min_rate_bps=None, min_rate_window=None, deadline_seconds=None):
+        self.start = self.last_change = time.monotonic()
+        self.start_received, self.last_received = received, None
+        self.min_rate_bps, self.min_rate_window = min_rate_bps, min_rate_window
+        self.deadline_seconds = deadline_seconds
+
+    def check(self, received, checking):
+        """Raises TimeoutError when the download, with this much payload received so far, is stuck."""
+        now = time.monotonic()
+        if checking:
+            # A hash check is not a stall: the stall clock, the rate window and the deadline start once it ends.
+            # ponytail: this also extends the deadline by the check time; a separate clock if that ever matters.
+            self.start = self.last_change = now
+            self.start_received = received
+        if received != self.last_received:
+            self.last_received, self.last_change = received, now
+        elif now - self.last_change > config.STALL_TIMEOUT:
+            raise TimeoutError(f"stalled for {config.STALL_TIMEOUT:.0f}s")
+        elapsed = now - self.start
+        if self.deadline_seconds is not None and elapsed > self.deadline_seconds:
+            raise TimeoutError(f"exceeded a {self.deadline_seconds / 3600:.1f} h deadline")
+        if self.min_rate_bps is not None and elapsed > self.min_rate_window:
+            average = (received - self.start_received) / elapsed
+            if average < self.min_rate_bps:
+                raise TimeoutError(f"averaged {average / 1024:.1f} KiB/s over {elapsed:.0f}s")
+
+
 def _wait_download(h, ti, real, total, min_rate_bps=None, min_rate_window=None, deadline_seconds=None):
     """Block until every real file has its full bytes, showing the same status line the site path uses.
 
@@ -64,8 +95,7 @@ def _wait_download(h, ti, real, total, min_rate_bps=None, min_rate_window=None, 
     opt-out and off by default, so the plain `pf download` path is unchanged.
     """
     fs = ti.files()
-    start = time.monotonic()
-    start_payload = h.status().total_payload_download
+    clock = StallClock(h.status().total_payload_download, min_rate_bps, min_rate_window, deadline_seconds)
 
     def progress():
         return h.file_progress(lt.torrent_handle.piece_granularity)
@@ -73,7 +103,6 @@ def _wait_download(h, ti, real, total, min_rate_bps=None, min_rate_window=None, 
     if total == 0:
         return
     bar = ui.repo_progress(ti.name())
-    last_received, last_change = -1, time.monotonic()
     try:
         while True:
             progress_now = progress()
@@ -81,29 +110,10 @@ def _wait_download(h, ti, real, total, min_rate_bps=None, min_rate_window=None, 
             finished = all(progress_now[i] >= fs.file_size(i) for i in real)
             files_done = sum(progress_now[i] >= fs.file_size(i) for i in real)
             st = h.status()
-            if st.state in _CHECKING:
-                # A hash check is not a stall: the stall clock, the rate window and the deadline start once it ends.
-                # ponytail: this also extends the deadline by the check time; a separate clock if that ever matters.
-                start = last_change = time.monotonic()
-                start_payload = st.total_payload_download
             if not finished:
                 if st.errc.value():
                     raise RuntimeError(f"torrent error: {st.errc.message()}")
-                if st.total_payload_download != last_received:
-                    last_received, last_change = st.total_payload_download, time.monotonic()
-                elif time.monotonic() - last_change > config.STALL_TIMEOUT:
-                    raise TimeoutError(f"stalled for {config.STALL_TIMEOUT:.0f}s")
-                elapsed = time.monotonic() - start
-                if deadline_seconds is not None and elapsed > deadline_seconds:
-                    raise TimeoutError(f"exceeded a {deadline_seconds / 3600:.1f} h deadline")
-                if (
-                    min_rate_bps is not None
-                    and elapsed > min_rate_window
-                    and (st.total_payload_download - start_payload) / elapsed < min_rate_bps
-                ):
-                    raise TimeoutError(
-                        f"averaged {(st.total_payload_download - start_payload) / elapsed / 1024:.1f} KiB/s over {elapsed:.0f}s"
-                    )
+                clock.check(st.total_payload_download, st.state in _CHECKING)
             bar.total, bar.n = total, done
             ui.set_status(
                 bar,

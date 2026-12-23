@@ -15,7 +15,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from pirateface._internal.http import SAME_HOST_AUTH, retryable_status
+from pirateface import ui
+from pirateface._internal.hanging import Hanging, new_outage
+from pirateface._internal.http import AVOID_HANGING, SAME_HOST, SAME_HOST_AUTH, OtherHost, retryable_status
 from pirateface._internal.http import open_request as _http_open_request
 from pirateface._internal.http import request_json as _http_request_json
 from pirateface._internal.http import user_agent as _user_agent
@@ -150,7 +152,8 @@ def _checked(resp, path, start, end):
 
 def _open_once(url, headers, path, start, end, timeout):
     """(response, the file's full length) from one request."""
-    resp = _http_open_request(url, timeout, headers=headers, policy=SAME_HOST_AUTH)
+    policy = SAME_HOST if url.startswith(f"{HF}/") else AVOID_HANGING
+    resp = _http_open_request(url, timeout, headers=headers, policy=policy)
     try:
         return resp, _checked(resp, path, start, end)
     except WorkError:
@@ -173,21 +176,47 @@ def _gave_up(path, last):
     if isinstance(last, urllib.error.HTTPError) and last.code in WAIT_FOR:
         why = "is rate limiting this run" if last.code == 429 else "is temporarily unavailable"
         return WorkUnreachable(f"{path}: Hugging Face {why} ({last.code}) after {ATTEMPTS} attempts")
+    if _hanging(last):
+        return WorkUnreachable(f"{path}: Hugging Face's download server isn't responding on any of its addresses")
     return WorkUnreachable(f"could not open {path} on Hugging Face: {last}")
 
 
+def _hanging(error):
+    """The Hanging in error, which urllib wraps when it is raised while connecting, or None."""
+    error = getattr(error, "reason", error)
+    return error if isinstance(error, Hanging) else None
+
+
+def _say_hanging(hanging):
+    """One line per outage, not per connection. With no other address left, the error says so."""
+    if hanging.another and new_outage():
+        ui.say("    Hugging Face's download server isn't responding, trying another one")
+
+
 def _open(url, headers, path, start, end, timeout, pause):
-    """(response, the file's full length) for bytes start..end, retrying the connection."""
+    """(response, the file's full length) for bytes start..end, retrying the connection. A redirect to the CDN is
+    followed here, so that a retry asks the same link again. An address that hangs is not an attempt while there
+    is another one to try."""
     if not _whole(start, end):  # a range that ends a small file can stall before its last byte on Hugging Face
         headers = headers | {"Range": f"bytes={start}-{end}"}
-    for attempt in range(ATTEMPTS):
+    attempt, first_wait = 0, timeout
+    while attempt < ATTEMPTS:
         try:
-            return _open_once(url, headers, path, start, end, timeout)
+            # The last attempt waits as long as the caller allows: the connection may only be slow.
+            return _open_once(url, headers, path, start, end, first_wait if attempt < ATTEMPTS - 1 else timeout)
+        except OtherHost as e:
+            url, headers, first_wait = e.url, _without_token(headers), min(timeout, CDN_TIMEOUT)
         except (OSError, http.client.HTTPException) as e:
             # urllib can raise RemoteDisconnected directly while waiting for the response headers.
             last = e
+            if hanging := _hanging(e):
+                _say_hanging(hanging)
+                if hanging.another:
+                    pause(0)
+                    continue
             delay = _retry_delay(e, attempt, path)
-            if attempt < ATTEMPTS - 1:  # the last attempt has nothing left to wait for
+            attempt += 1
+            if attempt < ATTEMPTS:  # the last attempt has nothing left to wait for
                 pause(delay)
     raise _gave_up(path, last) from last
 
@@ -205,11 +234,15 @@ def _read_into(resp, view):
         return 0, e
 
 
+def _without_token(headers):
+    return {k: v for k, v in headers.items() if k.lower() != "authorization"}
+
+
 def _direct(url, resp, headers):
     """(the URL resp was served from, the headers for it): no token for another host."""
     final = resp.geturl()
     if urllib.parse.urlsplit(final)[:2] != urllib.parse.urlsplit(url)[:2]:
-        headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+        headers = _without_token(headers)
     return final, headers
 
 
@@ -344,6 +377,8 @@ class Stream:
     def _reopen(self, resp, error, drops):
         """Close a response that ended early and back off before the next connection."""
         resp.close()
+        if isinstance(error, TimeoutError) and hasattr(resp, "hung"):  # opened with AVOID_HANGING
+            _say_hanging(resp.hung())
         self._after_drop(drops, error)
 
     def _throttle(self, count):

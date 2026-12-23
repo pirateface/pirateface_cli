@@ -5,14 +5,19 @@ Redirect policy is the one distinction between the four stacks: the Pirate Face 
 while Hugging Face follows redirects to a CDN but strips the Authorization header when the redirect crosses
 hosts. Callers pick a policy explicitly; the opener is shared."""
 
+import functools
 import json
 import urllib.parse
 import urllib.request
 from importlib.metadata import version as _pkg_version
 
+from pirateface._internal import hanging
+
 # policy names: how a redirect is handled.
 NO_REDIRECTS = "none"
 SAME_HOST_AUTH = "same-host-auth"
+SAME_HOST = "same-host"
+AVOID_HANGING = "avoid-hanging"
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -34,15 +39,43 @@ class SameHostAuth(urllib.request.HTTPRedirectHandler):
         return new
 
 
+class OtherHost(Exception):
+    """A redirect to another host, for the caller to request without the token."""
+
+    def __init__(self, url):
+        super().__init__("redirected to another host")
+        self.url = url
+
+
+class SameHost(SameHostAuth):
+    """Follow redirects on the same host, and raise OtherHost for one that leaves it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new and urllib.parse.urlsplit(new.full_url)[:2] != urllib.parse.urlsplit(req.full_url)[:2]:
+            fp.close()
+            raise OtherHost(new.full_url)
+        return new
+
+
 _OPENERS = {
     NO_REDIRECTS: urllib.request.build_opener(NoRedirects()),
     SAME_HOST_AUTH: urllib.request.build_opener(SameHostAuth()),
 }
 
 
+@functools.cache
+def _work_opener(policy):
+    """Built on first use: only pf work needs these, and each one loads the CA certificates."""
+    if policy == SAME_HOST:
+        return urllib.request.build_opener(SameHost())
+    return urllib.request.build_opener(SameHostAuth(), hanging.Handler())
+
+
 def open(prepared_request, timeout, policy):
-    """Open a prepared Request with the policy's opener. policy is NO_REDIRECTS or SAME_HOST_AUTH."""
-    return _OPENERS[policy].open(prepared_request, timeout=timeout)
+    """Open a prepared Request with the policy's opener. policy is one of the names above."""
+    opener = _OPENERS.get(policy) or _work_opener(policy)
+    return opener.open(prepared_request, timeout=timeout)
 
 
 def open_request(url, timeout, *, headers=None, policy, method=None, data=None):

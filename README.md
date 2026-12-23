@@ -140,6 +140,10 @@ With `--once`, errors that normally trigger `retrying` end the run as `failed`. 
 - Without `--build` nothing is built, and models built earlier stay and are seeded.
 - The startup line names the worker. `pf work --drain --name NAME` stops its builds and leaves the seeding running.
 
+## What Smart Seeding is doing
+
+In a terminal, `pf seed --budget` keeps a few lines at the bottom that say what is seeded, how fast bytes leave, how many leechers take them right now, and for which models. Once everything is downloaded they say so, and when pf looks for new files again. Without a terminal it prints one line every 10 minutes on stderr. When it stops, it says how long it ran, how much it sent and to how many leechers. Two leechers behind one address count as one. `PF_QUIET=1` turns this off. With `--build` you get the plain lines; with `--client qbittorrent`, qBittorrent shows its transfers itself.
+
 ## Live Smart Seeding statistics
 
 Pass `--stats-dir` to `pf seed --budget` or `pf smart-seed` to get a local JSON snapshot every two seconds. Choose a private directory outside the seed directory.

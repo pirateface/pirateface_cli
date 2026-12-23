@@ -37,12 +37,12 @@ def star_hint():
 def ansi(stream=sys.stdout):
     """Escape codes only on a terminal that shows them: not piped, not NO_COLOR, not TERM=dumb,
     and on Windows only in Windows Terminal (the classic console prints them as text)."""
-    return (
-        stream.isatty()
-        and "NO_COLOR" not in os.environ
-        and os.environ.get("TERM") != "dumb"
-        and (os.name != "nt" or "WT_SESSION" in os.environ)
-    )
+    return "NO_COLOR" not in os.environ and redraws(stream)
+
+
+def redraws(stream):
+    """Whether the cursor can be moved back over lines that are there."""
+    return stream.isatty() and os.environ.get("TERM") != "dumb" and (os.name != "nt" or "WT_SESSION" in os.environ)
 
 
 def _dim(text, stream):
@@ -65,10 +65,11 @@ def _emit(line, stream):
         print(line, file=stream)
 
 
-def say(line):
-    """One line on stdout, never in the middle of a progress bar."""
-    tqdm.write(line)
-    sys.stdout.flush()
+def say(line, stream=None):
+    """One line, on stdout by default, never in the middle of a progress bar."""
+    stream = stream or sys.stdout
+    tqdm.write(line, file=stream)
+    stream.flush()
 
 
 def note(label, text, stream=sys.stderr):
@@ -116,6 +117,22 @@ def _mb(n):
     return f"{n / 1e6:.1f} MB" if n >= 1e5 else f"{n / 1e3:.1f} kB"
 
 
+def size(n):
+    return _mb(n) if n else "0 B"
+
+
+def many(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def duration(seconds):
+    minutes = int(seconds) // 60
+    if minutes < 60:
+        return f"{minutes} min" if minutes else f"{int(seconds)} s"
+    hours, days = minutes // 60, minutes // 1440
+    return f"{days}d {hours % 24}h" if days else f"{hours}h {minutes % 60}m"
+
+
 def printable(text):
     """Text from the site, a plan or a torrent as one printable line: it goes to a terminal."""
     return text if text.isprintable() else repr(text)
@@ -158,11 +175,28 @@ def not_on_pirateface(repo_id, rescue_requested=False):
     note("next", f"pf seed {repo_id}  packages and submits it, seeding you and the swarm")
 
 
+class _Bar(tqdm):
+    def close(self):
+        """Also go back to the start of the line: tqdm leaves the cursor behind the blanks it wrote over any but the
+        first bar, and the next line printed would begin there."""
+        below = not self.disable and self.pos
+        super().close()
+        if below:
+            self.fp.write("\r")
+            self.fp.flush()
+
+
+def bars():
+    """The open progress bars as text, the oldest first."""
+    with tqdm.get_lock():
+        return [str(bar) for bar in sorted(tqdm._instances, key=lambda bar: abs(bar.pos)) if not bar.disable]
+
+
 def repo_progress(repo_id):
-    return tqdm(
+    return _Bar(
         total=1,
         leave=False,
-        file=sys.stderr,
+        file=getattr(sys.stderr, "bars", sys.stderr),  # fleet/live.py draws them itself
         disable=QUIET or not sys.stderr.isatty(),
         desc=printable(repo_id),
         bar_format="{desc}  {bar:20}",

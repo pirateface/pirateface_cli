@@ -293,10 +293,10 @@ class Limits(HuggingFace):
         self.assertEqual(len(self.cdn.seen), 1)
 
     def test_files_read_at_the_same_time_share_the_minimum_rate(self):
-        """Each at 27 KB/s: too slow for one file at 40 KB/s, enough for four."""
+        """Each at 27 KB/s: too slow for one file at 80 KB/s, enough for ten."""
         self.cdn.always = "slow"
-        with mock.patch.object(config, "MIN_RATE_BPS", 40_000), mock.patch.object(hf_file, "WINDOW", 0.6):
-            with mock.patch.object(hf_file, "_reading", {1, 2, 3}):
+        with mock.patch.object(config, "MIN_RATE_BPS", 80_000), mock.patch.object(hf_file, "WINDOW", 0.6):
+            with mock.patch.object(hf_file, "_reading", set(range(9))):
                 self.read()
             self.assertEqual(len(self.cdn.seen), 1)
             self.read()

@@ -50,7 +50,8 @@ class _Connection(http.client.HTTPSConnection):
         self._create_connection = self._dial  # called by HTTPConnection.connect
 
     def _dial(self, address, timeout, source_address):
-        """socket.create_connection, with marked addresses last, the oldest mark first."""
+        """socket.create_connection, with marked addresses last, the oldest mark first. An address that does not
+        answer ends it, so one connection waits for one address; one that refuses is passed over."""
         host, port = address
         found = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
         self._known = list(dict.fromkeys(info[4][0] for info in found))
@@ -62,9 +63,9 @@ class _Connection(http.client.HTTPSConnection):
             try:
                 return socket.create_connection((ip, port), timeout, source_address)
             except TimeoutError as e:
-                error = self.hung()
-                error.__cause__ = e
+                raise self.hung() from e
             except OSError as e:
+                self._known.remove(ip)  # not another one to try
                 error = e
         raise error
 

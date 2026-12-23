@@ -26,6 +26,7 @@ from pirateface.work.errors import WorkError, WorkUnreachable
 
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 ATTEMPTS = 3
+FREE_RETRIES = 8  # how many hanging addresses one request may leave for another without using up an attempt
 # Waiting is the whole answer for these: the same set client/api.py treats as "an outage, not an answer".
 WAIT_FOR = {408, 425, 429, 503}
 MAX_WAIT = 300.0
@@ -177,7 +178,7 @@ def _gave_up(path, last):
         why = "is rate limiting this run" if last.code == 429 else "is temporarily unavailable"
         return WorkUnreachable(f"{path}: Hugging Face {why} ({last.code}) after {ATTEMPTS} attempts")
     if _hanging(last):
-        return WorkUnreachable(f"{path}: Hugging Face's download server isn't responding on any of its addresses")
+        return WorkUnreachable(f"{path}: Hugging Face's download server isn't responding on any address pf tried")
     return WorkUnreachable(f"could not open {path} on Hugging Face: {last}")
 
 
@@ -195,28 +196,37 @@ def _say_hanging(hanging):
 
 def _open(url, headers, path, start, end, timeout, pause):
     """(response, the file's full length) for bytes start..end, retrying the connection. A redirect to the CDN is
-    followed here, so that a retry asks the same link again. An address that hangs is not an attempt while there
-    is another one to try."""
+    followed here, so that a retry after a hang asks the same link again. Up to FREE_RETRIES hanging addresses are
+    not an attempt while there is another one to try. A link that fails is replaced by a new one from url."""
     if not _whole(start, end):  # a range that ends a small file can stall before its last byte on Hugging Face
         headers = headers | {"Range": f"bytes={start}-{end}"}
-    attempt, first_wait = 0, timeout
+    asked = link = (url, headers, timeout)
+    attempt = hangs = 0
+    refused = False
     while attempt < ATTEMPTS:
+        final = attempt == ATTEMPTS - 1
         try:
             # The last attempt waits as long as the caller allows: the connection may only be slow.
-            return _open_once(url, headers, path, start, end, first_wait if attempt < ATTEMPTS - 1 else timeout)
+            return _open_once(*link[:2], path, start, end, timeout if final else link[2])
         except OtherHost as e:
-            url, headers, first_wait = e.url, _without_token(headers), min(timeout, CDN_TIMEOUT)
+            link = (e.url, _without_token(headers), min(timeout, CDN_TIMEOUT))
         except (OSError, http.client.HTTPException) as e:
             # urllib can raise RemoteDisconnected directly while waiting for the response headers.
             last = e
             if hanging := _hanging(e):
                 _say_hanging(hanging)
-                if hanging.another:
+                hangs += 1
+                if hanging.another and hangs <= FREE_RETRIES and not final:
                     pause(0)
+                    continue
+            if isinstance(e, urllib.error.HTTPError) and link is not asked:
+                link = asked
+                if e.code not in WAIT_FOR and e.code < 500 and not refused:
+                    refused = True  # once: a new link that is refused too is an answer
                     continue
             delay = _retry_delay(e, attempt, path)
             attempt += 1
-            if attempt < ATTEMPTS:  # the last attempt has nothing left to wait for
+            if not final:  # the last attempt has nothing left to wait for
                 pause(delay)
     raise _gave_up(path, last) from last
 

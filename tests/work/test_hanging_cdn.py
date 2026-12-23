@@ -42,7 +42,7 @@ class Hub(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.seen.append(self.headers["Authorization"])
         self.send_response(302)
-        self.send_header("Location", self.server.link)
+        self.send_header("Location", f"{self.server.link}?signature={len(self.server.seen)}")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -56,6 +56,8 @@ class Address(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         server = self.server
         server.seen.append((self.path, self.headers["Range"], self.headers["Host"], self.headers["Authorization"]))
+        if refusals := server.refusals.get(self.path):
+            return self.send_error(refusals.pop(0))
         if server.mode == "hangs":
             server.released.wait(10)
             return
@@ -149,9 +151,9 @@ class HangingCdn(unittest.TestCase):
         servers, port = [], 0
         for number, mode in enumerate(modes, 2):
             servers.append(self.serve((f"127.0.0.{number}", port), Address))
-            servers[-1].mode = mode
+            servers[-1].mode, servers[-1].refusals = mode, {}
             port = servers[-1].server_port
-        self.hub.link = f"https://{HOST}:{port}/file?signature=1"
+        self.hub.link = f"https://{HOST}:{port}/file"
         real = socket.getaddrinfo
 
         def resolve(host, *args, **kwargs):
@@ -220,7 +222,7 @@ class HangingCdn(unittest.TestCase):
 
     def test_when_every_address_hangs_the_error_says_so_and_the_next_try_can_succeed(self):
         servers = self.cdn("hangs", "hangs", "hangs")
-        with self.assertRaisesRegex(WorkUnreachable, "isn't responding on any of its addresses"):
+        with self.assertRaisesRegex(WorkUnreachable, "isn't responding on any address pf tried"):
             self.read()
         self.assertTrue(all(server.seen for server in servers))
         for server in servers:
@@ -236,6 +238,59 @@ class HangingCdn(unittest.TestCase):
         self.new_openers()
         self.read()
         self.assertEqual(proxy.seen, [f"{HOST}:{working.server_port}"] * 5)
+
+    def dial(self, drops=(), most=30):
+        """Record the CDN addresses pf connects to. Those in drops never answer. Fail a loop without an end."""
+        real, dialed = socket.create_connection, []
+
+        def connect(address, timeout, *args, **kwargs):
+            if address[0] != "127.0.0.1":
+                dialed.append(address[0])
+                self.assertLess(len(dialed), most, "pf kept trying")
+            if address[0] in drops:
+                time.sleep(timeout)
+                raise TimeoutError("timed out")
+            return real(address, timeout, *args, **kwargs)
+
+        self.enterContext(mock.patch.object(socket, "create_connection", connect))
+        return dialed
+
+    def test_a_hanging_and_a_refusing_address_end_in_an_error(self):
+        hanging, refusing = self.cdn("hangs", "works")
+        refusing.shutdown()
+        refusing.server_close()
+        self.dial()
+        with self.assertRaisesRegex(WorkUnreachable, "isn't responding"):
+            self.read()
+        # One more than ATTEMPTS: after the first hang pf does not know yet that the other address refuses.
+        self.assertEqual(len(hanging.seen), source.ATTEMPTS + 1)
+
+    def test_addresses_that_drop_every_connection_end_in_an_error(self):
+        self.cdn(*["works"] * 12)
+        dialed = self.dial(drops={f"127.0.0.{n}" for n in range(2, 14)})
+        with (
+            mock.patch("pirateface._internal.hanging.MARK_SECONDS", 3 * WAIT),
+            self.assertRaisesRegex(WorkUnreachable, "isn't responding"),
+        ):
+            self.read()
+        self.assertEqual(len(dialed), source.FREE_RETRIES + source.ATTEMPTS)
+
+    def test_a_link_that_fails_is_replaced(self):
+        for refusals in ([503, 403], [403]):
+            with self.subTest(refusals=refusals):
+                self.hub.seen.clear()
+                (working,) = self.cdn("works")
+                working.refusals["/file?signature=1"] = refusals
+                self.read()
+                self.assertEqual(self.hub.seen, ["Bearer secret"] * 2)
+                self.assertEqual({seen[3] for seen in working.seen}, {None})
+
+    def test_a_new_link_that_is_refused_too_is_an_answer(self):
+        (working,) = self.cdn("works")
+        working.refusals = {f"/file?signature={n}": [403] for n in (1, 2, 3)}
+        with self.assertRaisesRegex(source._Refused, "403"):
+            self.read()
+        self.assertEqual(len(self.hub.seen), 2)
 
     def test_an_address_that_recovers_is_used_again(self):
         first, second = self.cdn("hangs", "works")

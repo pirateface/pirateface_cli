@@ -18,9 +18,9 @@ from unittest.mock import Mock, patch
 import libtorrent as lt
 
 from pirateface import cli, config
-from pirateface.fleet import account, builder, heartbeat, plan, runner
-from pirateface.seed import user
-from pirateface.work import checkpoint, site, source
+from pirateface.fleet import account, builder, heartbeat, plan, runner, store
+from pirateface.seed import command, user
+from pirateface.work import checkpoint, site, source, state
 
 BUILD = ("seed", "--build")
 MODEL = {"a": b"a" * 200_000, "b": b"b" * 200_000}
@@ -38,6 +38,7 @@ class BuildOnlyWorkers(unittest.TestCase):
             (runner, "POLL_SECONDS", 0),
             (checkpoint, "STATE_FILE", root / "config" / "work-lease.json"),
             (user, "YES", True),
+            (command, "run", Mock(return_value="another mode ran")),  # it could reach a real torrent client
             (site, "request", self.site),
             (source, "_open", self.hugging_face),
             (source, "ensure_public_repo", Mock()),
@@ -193,6 +194,35 @@ class BuildOnlyWorkers(unittest.TestCase):
                 before = self.folders() if others else {"fleet"}
                 self.assertRegex(self.beside_each_other(*others, named, named)[-1], "named b is already running")
                 self.assertEqual(self.folders() - before, {"fleet-b"} if others else set())
+
+    def test_an_error_after_the_start_ends_the_worker_and_starts_no_other(self):
+        def fail():
+            raise error("it broke")
+
+        def failing_worker():
+            try:
+                ends.append(str(self.pf(*BUILD, beside=fail)))
+            except error as e:
+                ends.append(str(e))
+
+        for error in (OSError, store.DirectoryBusy, state.CheckpointLocked):
+            with self.subTest(error=error.__name__):
+                ends, self.workers = [], []
+                self.besides = [lambda: None] * 2  # for workers that must not start
+                failing_worker()  # in the default folder
+                self.pf(*BUILD, beside=failing_worker)  # in its own
+                self.assertEqual(len(self.workers), 3)
+                for end in ends:
+                    self.assertIn("it broke", end)
+                    self.assertNotIn("lock the name", end)
+
+    def test_another_seed_mode_is_refused_and_named(self):
+        modes = ("--hf-cache", "--from-cache", "--update-per-file", "--upgrade", "--dual-seed", "--update-trackers")
+        for mode in (*((mode,) for mode in modes), ("--comfyui", "models")):
+            for start in (BUILD, ("seed", "--budget", "1G")):
+                with self.subTest(start=start, mode=mode):
+                    self.assertIn(mode[0], str(self.pf(*start, *mode)))
+        self.assertEqual(self.workers, [])
 
     def test_a_node_with_a_budget_never_gets_a_folder_picked_for_it(self):
         node = ("seed", "--budget", "1G", "--build")

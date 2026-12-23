@@ -130,15 +130,20 @@ def run(args):
     for name, fleet_dir in _places(args, shared):
         args.name = name
         args.name_locked = fleet_dir != shared  # from before the folder is made: the name may run in the default one
-        try:
-            with state.lock(args.name) if args.name_locked else contextlib.nullcontext():
-                return _run_in(args, fleet_dir)
-        except (DirectoryBusy, state.CheckpointLocked):
-            continue
-        except OSError as e:
-            if not args.name_locked:
-                raise
-            sys.exit(f"error: could not lock the name {name}: {e}")
+        with contextlib.ExitStack() as locks:
+            try:
+                if args.name_locked:
+                    locks.enter_context(state.lock(name))
+            except state.CheckpointLocked:
+                continue
+            except OSError as e:
+                sys.exit(f"error: could not lock the name {name}: {e}")
+            try:
+                _open(args, fleet_dir, locks)
+            except DirectoryBusy:
+                continue
+            # Outside the try blocks: no error of a worker that runs may start it again in the next place.
+            return _run_in(args, fleet_dir)
     sys.exit(f"error: {_busy(args, fleet_dir)}")
 
 
@@ -172,7 +177,8 @@ def _busy(args, fleet_dir):
     return f'"{fleet_dir}" is in use by another pf process. Stop that one, or {fix}'
 
 
-def _run_in(args, fleet_dir):
+def _open(args, fleet_dir, locks):
+    """Make the folder and lock it until locks closes, or DirectoryBusy."""
     try:
         fleet_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -182,10 +188,16 @@ def _run_in(args, fleet_dir):
 
         keep.finish_listed(fleet_dir)
     try:
-        with lock(fleet_dir, exclusive=args.build):
-            if args.name_locked:
-                print(f"[pirateface] smart-seed: worker {args.name} uses its own folder, {fleet_dir}")
-            _run_locked(args, fleet_dir)
+        locks.enter_context(lock(fleet_dir, exclusive=args.build))
+    except OSError as e:
+        sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
+
+
+def _run_in(args, fleet_dir):
+    try:
+        if args.name_locked:
+            print(f"[pirateface] smart-seed: worker {args.name} uses its own folder, {fleet_dir}")
+        _run_locked(args, fleet_dir)
     except (Unusable, LoginRefused) as e:
         sys.exit(f"error: {e}")
     except OSError as e:

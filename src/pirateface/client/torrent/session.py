@@ -31,7 +31,9 @@ def _get_session():
             "user_agent": _user_agent(),
             "alert_mask": lt.alert.category_t.all_categories
             if debug
-            else lt.alert.category_t.storage_notification | lt.alert.category_t.dht_notification,
+            else lt.alert.category_t.storage_notification
+            | lt.alert.category_t.dht_notification
+            | lt.alert.category_t.error_notification,  # a port that could not be opened
             # The torrent goes "finished" between files and drops the web seed; reconnect in 2s, not 30s.
             # Keep close_redundant_connections on: idle web seeds otherwise never request the next file.
             "urlseed_wait_retry": 2,

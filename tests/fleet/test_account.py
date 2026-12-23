@@ -9,6 +9,7 @@ from unittest import mock
 import libtorrent as lt
 
 from pirateface.fleet import account
+from tests.fleet.local_site import listening_session
 
 PUBLIC = ["udp://127.0.0.1:9/announce", "http://127.0.0.1:9/announce"]
 MINE, OLD = (f"http://127.0.0.1:6970/{key}/announce" for key in ("mine", "old"))
@@ -20,7 +21,7 @@ class Stop(Exception):
 
 class AccountTrackerTests(unittest.TestCase):
     def follow(self, trackers, answers):
-        session = lt.session({"listen_interfaces": "127.0.0.1:0", "enable_dht": False, "enable_lsd": False})
+        session = listening_session({"listen_interfaces": "127.0.0.1:0", "enable_dht": False, "enable_lsd": False})
         atp = lt.parse_magnet_uri(f"magnet:?xt=urn:btih:{'ab' * 20}")
         with tempfile.TemporaryDirectory() as atp.save_path:
             atp.trackers, atp.tracker_tiers = trackers, list(range(len(trackers)))

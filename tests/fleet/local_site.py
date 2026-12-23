@@ -19,6 +19,16 @@ SRC = Path(__file__).parents[2] / "src"
 PF = "from pirateface.client import api; api.TRACKERS[:] = {}; {}\nfrom pirateface import cli; cli.main()"
 
 
+def listening_session(settings):
+    """A libtorrent session that other sessions can reach. On Windows another program may have the UDP port of the
+    number that the system picked, and libtorrent then does not listen at all."""
+    for _ in range(300):
+        session = lt.session(settings)
+        if session.listen_port():
+            return session
+    raise OSError("no port to listen on")
+
+
 class LocalSite:
     """models: {repo id: {path: bytes}}, in plan order. listed: the plan's paths of a model, default all of them.
     slow: repo ids whose bytes are not sent before release(); as a dict, the bytes per second until then."""

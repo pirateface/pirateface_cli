@@ -11,6 +11,7 @@ import libtorrent as lt
 from pirateface.client.files import _file_index
 from pirateface.fleet import hash_trees, runner
 from pirateface.fleet.store import HeldFile, Store
+from tests.fleet.local_site import listening_session
 
 
 def _held(infohash, name="Name", path="x.bin", size=4, partial=False, repo="org/Name"):
@@ -47,7 +48,7 @@ class ResumeHeldTests(unittest.TestCase):
         self.held = Store(self.fleet)
         self.held.entries = [_held(self.ih, size=len(self.payload))]
         self.handles = {}
-        self.session = lt.session(
+        self.session = listening_session(
             {
                 "listen_interfaces": "127.0.0.1:0",
                 "enable_dht": False,

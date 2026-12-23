@@ -10,7 +10,7 @@ from unittest import mock
 import libtorrent as lt
 
 from pirateface.fleet import hash_trees
-from tests.fleet.local_site import LocalSite
+from tests.fleet.local_site import LocalSite, listening_session
 from tests.fleet.test_hash_memory import OFF, _torrent
 from tests.fleet.test_parallel_downloads import Case
 
@@ -130,7 +130,7 @@ class Turns(Case):
         params = lt.add_torrent_params()
         params.ti = lt.torrent_info(site.torrents[f"/api/torrents/{site.models[1]['infohash']}.torrent"])
         params.save_path, params.flags = str(site.root / "web"), lt.torrent_flags.seed_mode
-        peer = lt.session(OFF)
+        peer = listening_session(OFF)
         self.addCleanup(peer.pause)
         peer.add_torrent(params)
         site.peers[params.ti.info_hashes().v1.to_bytes()] = peer.listen_port()

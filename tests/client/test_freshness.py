@@ -11,6 +11,7 @@ import libtorrent as lt
 from pirateface import ui
 from pirateface.client import api, freshness, torrent
 from pirateface.client.torrent import handle, meta, state
+from tests.fleet.local_site import listening_session
 
 OLD = "a" * 40
 NEW = "b" * 40
@@ -191,7 +192,7 @@ class InTheBackground(unittest.TestCase):
         (cache / "torrents").mkdir(parents=True)
         (cache / "torrents" / f"{v1}.torrent").write_bytes(data)  # the .torrent the site would send
         found = api.SiteAnswer(api.Status.FOUND, entry(OLD) | {"magnet": lt.make_magnet_uri(ti), "infohash": v1})
-        self.session = lt.session(
+        self.session = listening_session(
             {
                 "listen_interfaces": "127.0.0.1:0",
                 "enable_dht": False,

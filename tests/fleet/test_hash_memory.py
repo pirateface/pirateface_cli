@@ -14,7 +14,7 @@ import libtorrent as lt
 
 from pirateface.client import alerts
 from pirateface.fleet import hash_trees
-from tests.fleet.local_site import LocalSite
+from tests.fleet.local_site import LocalSite, listening_session
 
 PIECE = 16 << 20
 UNWANTED = 32  # files of 8 GiB; the hash tree of each takes 32 MiB
@@ -68,7 +68,7 @@ class HashMemoryTests(unittest.TestCase):
         self.site.models.append({"repo_id": "org/model", "infohash": self.infohash, "files": listing})
         (self.site.root / "peer" / "m").mkdir(parents=True)
         (self.site.root / "peer" / "m" / "model.bin").write_bytes(WANTED)
-        self.peer = lt.session(OFF)
+        self.peer = listening_session(OFF)
         self.addCleanup(self.close)
         params = lt.add_torrent_params()
         params.ti, params.save_path, params.upload_limit = full, str(self.site.root / "peer"), 2 << 20
@@ -141,7 +141,7 @@ class HashMemoryTests(unittest.TestCase):
 
     def download(self, port, torrent, flags):
         """model.bin, as another client gets it from a port of this machine."""
-        client, folder = lt.session(OFF), self.site.root / f"client-{flags}"
+        client, folder = listening_session(OFF), self.site.root / f"client-{flags}"
         params = lt.add_torrent_params()
         params.ti, params.save_path = lt.torrent_info(torrent), str(folder)
         params.flags |= lt.torrent_flags.default_dont_download

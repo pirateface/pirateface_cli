@@ -1,6 +1,7 @@
 """pf work --seed, driven through run() with a scripted site: what is kept on disk and what is not. No network."""
 
 import base64
+import dataclasses
 import hashlib
 import io
 import json
@@ -125,9 +126,10 @@ class SeedWhatIsBuilt(unittest.TestCase):
         self.assertEqual((len(self.submitted), self.held()), (2, self.expected("org/first")))
         held = store.Store(self.fleet)
         held.load()
+        held.entries = [dataclasses.replace(entry, placed=0) for entry in held.entries]
         built = store.built_here(self.fleet, held.entries)
         wanted = PlanModel("org/new", "f" * 40, "", (PlanFile("x", "", MIB // 2, 0, 9),))
-        plan = Plan(MIB, MIB, (wanted,), tuple(built))
+        plan = Plan(MIB, MIB, (wanted,), {entry.file_root: 1 for entry in held.entries})
         self.assertTrue(decide(plan, held.entries, MIB, self.fleet).evictions)
         self.assertEqual(decide(plan, held.entries, MIB, self.fleet, built).evictions, [])
 
@@ -184,7 +186,7 @@ class SeedWhatIsBuilt(unittest.TestCase):
         listed = {"infohash": str(lt.torrent_info(self.submitted[0]).info_hashes().v1), "status": "approved"}
         for record, held in ((None, {}), (listed, self.expected())):
             with patch.object(keep.api, "torrent_status", return_value=record):
-                self.smart_seed(Plan(MIB, 0, (), ()), build=False)  # with --unrecorded delete
+                self.smart_seed(Plan(MIB, 0, (), {}), build=False)  # with --unrecorded delete
             self.assertEqual(len(list(self.fleet.rglob("a"))), 1)
             saved = store.Store(self.fleet)
             saved.load()
@@ -192,20 +194,23 @@ class SeedWhatIsBuilt(unittest.TestCase):
         self.assertEqual(self.held(), self.expected())
 
     def test_smart_seed_builds_with_build_and_never_removes_it_without(self):
-        nothing = Plan(MIB, 0, (), ())
+        nothing = Plan(MIB, 0, (), {})
         self.smart_seed(nothing, build=False)
         self.assertEqual(self.asked, [])
         self.smart_seed(nothing)
         self.assertEqual(self.held(), self.expected())
         self.assertRegex(self.asked[0]["name"], r"^seed-[0-9a-f]{8}$")
         self.assertEqual(self.asked[0]["maxBytes"], 25 * MIB - builder.api.MAX_TORRENT_BYTES)
-        infohash = str(lt.torrent_info(self.submitted[0]).info_hashes().v1)
+        held = store.Store(self.fleet)
+        held.load()
+        held.entries = [dataclasses.replace(entry, placed=0) for entry in held.entries]
+        held.save()
         wanted = PlanModel("org/new", "f" * 40, "", (PlanFile("x", "", 100 * MIB, 0, 9),))
-        self.smart_seed(Plan(MIB, MIB, (wanted,), (infohash,)), build=False)
+        self.smart_seed(Plan(MIB, MIB, (wanted,), {entry.file_root: 1 for entry in held.entries}), build=False)
         self.assertEqual(self.held(), self.expected())
 
     def test_budget_zero_builds_without_a_plan_and_leaves_the_directory_alone(self):
-        self.smart_seed(Plan(MIB, 0, (), ()))
+        self.smart_seed(Plan(MIB, 0, (), {}))
         before = self.held()
         self.assertEqual(before, self.expected())
         self.data = {"a": b"c" * 600001, "b": b"d" * 600001}
@@ -230,7 +235,7 @@ class SeedWhatIsBuilt(unittest.TestCase):
         self.assertEqual(len(list(self.fleet.rglob("*.torrent"))), 1)
 
     def test_budget_zero_drops_a_deleted_file_while_it_does_not_build(self):
-        self.smart_seed(Plan(MIB, 0, (), ()))
+        self.smart_seed(Plan(MIB, 0, (), {}))
         args = SimpleNamespace(budget=0, dir=str(self.fleet), build=True, max_size=None, max_down=None, max_up=None)
         args.stats_dir, args.unrecorded, args.name = None, None, None
         turns = iter([next(self.fleet.rglob("a")).unlink])
@@ -250,13 +255,13 @@ class SeedWhatIsBuilt(unittest.TestCase):
         """Files that were downloaded fill the budget. The plan names all of them for eviction, and a new small file."""
         held = store.Store(self.fleet)
         for n in range(4):
-            entry = store.HeldFile("f", "", f"{n + 1}" * 40, "org/old", "old", 5 * MIB)
+            entry = store.HeldFile("f", f"{n}", f"{n + 1}" * 40, "org/old", "old", 5 * MIB, placed=0)
             store.file_path(self.fleet, entry).parent.mkdir(parents=True)
             store.file_path(self.fleet, entry).write_bytes(bytes(5 * MIB))
             held.entries.append(entry)
         held.save()
         small = PlanModel("org/new", "f" * 40, "", (PlanFile("x", "", MIB, 0, 9),))
-        plan = Plan(MIB, MIB, (small,), tuple(entry.infohash for entry in held.entries))
+        plan = Plan(MIB, MIB, (small,), {entry.file_root: 1 for entry in held.entries})
         built = 0
         for budget in (20 * MIB, 26 * MIB):  # full, and with room for the small file or a build but not for both
             with self.subTest(budget=budget):
@@ -281,7 +286,7 @@ class SeedWhatIsBuilt(unittest.TestCase):
             with self.subTest(max_size=max_size), patch.object(site, "request", only_big):
                 self.asked, before = [], len(self.submitted)
                 budget = 17 * MIB  # a quarter of it is just more than a .torrent may take
-                self.smart_seed(Plan(MIB, 0, (), ()), budget=budget, max_size=max_size)
+                self.smart_seed(Plan(MIB, 0, (), {}), budget=budget, max_size=max_size)
                 polls = [body.get("maxBytes") for body in self.asked if "leaseId" not in body]
                 self.assertEqual(polls, [budget // 4 - builder.api.MAX_TORRENT_BYTES, limit])
                 self.assertEqual(len(self.submitted), before + 1)
@@ -292,13 +297,13 @@ class SeedWhatIsBuilt(unittest.TestCase):
         lane = builder._lane(SimpleNamespace(name=None), self.fleet)
         files = [{"path": "a", "size": 2 << 30}]
         state.save({"repoId": "org/big", "revision": "abc123", "leaseId": "saved", "files": files}, lane)
-        self.smart_seed(Plan(MIB, 0, (), ()), max_size=1)
+        self.smart_seed(Plan(MIB, 0, (), {}), max_size=1)
         self.assertEqual(self.asked[0], {"leaseId": "saved", "release": True})
         self.assertEqual(self.held(), self.expected())
 
     def test_ctrl_c_during_a_build_gives_the_lease_back_and_keeps_the_progress(self):
         with patch.object(source, "_open", side_effect=KeyboardInterrupt):
-            self.smart_seed(Plan(MIB, 0, (), ()))
+            self.smart_seed(Plan(MIB, 0, (), {}))
         self.assertTrue(self.asked[-1]["release"])
         self.assertIsNone(state.load(self.asked[0]["name"]))
 

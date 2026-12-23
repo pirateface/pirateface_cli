@@ -533,7 +533,7 @@ class Fetch(Base):
 
     def test_the_runner_records_what_qbittorrent_placed(self):
         session = self.session()
-        plan = Plan(10**6, 8000, (_model(),), ())
+        plan = Plan(10**6, 8000, (_model(),), {})
         held = Store(self.fleet)
         runner._apply(10**6, plan, self.fleet, held, session)
         again = Store(self.fleet)

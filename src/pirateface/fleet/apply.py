@@ -3,10 +3,15 @@ files to evict. Pure decisions -- no disk, no network -- so the budget and evict
 without a swarm. Eviction happens only when higher-priority files need the space, and only for the
 held files the plan's evict list names."""
 
+import random
+import time
 from dataclasses import dataclass, field
 
 from pirateface.fleet import store
 from pirateface.fleet.plan import PlanFile, PlanModel
+
+KEEP_SECONDS = 24 * 3600  # a downloaded file is seeded at least this long
+EVICT_FRESH_SECONDS = 5 * 60  # seeders come and go: an older evict list deletes nothing
 
 
 @dataclass(frozen=True)
@@ -24,6 +29,17 @@ class Decision:
     skipped: list = field(default_factory=list)  # (repo_id, path or None, reason) files not fetched this cycle
 
 
+def fresh(plan):
+    return 0 <= time.time() - plan.fetched <= EVICT_FRESH_SECONDS
+
+
+def _may_go(entry, plan):
+    """Whether this plan may delete a held file. Every node that holds it gets the same evict list at about the same
+    time, so each lets go with a chance of 1 in its seeder count: about one copy goes, not all of them."""
+    seeders = plan.evict.get(entry.file_root)
+    return bool(seeders) and time.time() - entry.placed >= KEEP_SECONDS and random.random() * seeders < 1
+
+
 def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0):
     """The fetch jobs and evictions this plan needs, in plan order (the plan's priority order).
 
@@ -39,9 +55,7 @@ def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0):
     # Partials are on disk but unusable: the plan must still ask the worker to fetch them.
     held_keys = {(entry.infohash, entry.path) for entry in held if not entry.partial}
     occupied = used = store.occupied_bytes(fleet_dir, held)  # used: without the downloads that the reserve drops
-    evict_pool = [
-        entry for entry in store.evictable(held, plan.evict, plan.evict_roots) if entry.infohash not in protected
-    ]
+    evict_pool = [e for e in held if e.infohash not in protected and _may_go(e, plan)] if fresh(plan) else []
     # The plan's evict list is a set of candidates, not a drop list: order it least priority first
     # (superseded files the plan no longer lists, then the last-ranked models), so the minimum needed
     # is dropped and the most-wanted held files survive.

@@ -270,6 +270,9 @@ def _loop(args, fleet_dir, held, current, client, live, plan_box, stats, node, n
     wait = builder.wait if builder else time.sleep
     while True:
         try:
+            if current.evict and not apply.fresh(current):  # it waited for its turn: ask again before deleting
+                with contextlib.suppress(plan.Unavailable):  # the old one still downloads, and deletes nothing
+                    plan_box["plan"] = current = plan.fetch(args.budget, held.held_roots(), node, name)
             _apply(args.budget, current, fleet_dir, held, client, stats, builder.reserve() if builder else 0)
             if stats:
                 stats.phase("refreshing")

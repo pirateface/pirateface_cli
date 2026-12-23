@@ -54,7 +54,7 @@ def _disk(fleet):
 
 def _plan_for(size):
     model = PlanModel("org/New", C, "", (PlanFile("new.bin", "new", size, 0, 0),))
-    return Plan(0, size, (model,), ())
+    return Plan(0, size, (model,), {})
 
 
 class UnrecordedFilesCountTests(unittest.TestCase):

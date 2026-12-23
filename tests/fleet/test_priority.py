@@ -23,7 +23,7 @@ class PriorityHoldings(unittest.TestCase):
         return PlanModel(name, name, "", (PlanFile("weights", name, 10, 0, 0),))
 
     def held(self, root, name):
-        entry = HeldFile("weights", name, name, name, name, 10)
+        entry = HeldFile("weights", name, name, name, name, 10, placed=0)
         target = file_path(root, entry)
         target.parent.mkdir(parents=True)
         target.write_bytes(b"x" * 10)
@@ -33,7 +33,7 @@ class PriorityHoldings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             first = self.held(root, "first")
-            plan = Plan(10, 20, (self.model("first"), self.model("second")), ("first",))
+            plan = Plan(10, 20, (self.model("first"), self.model("second")), {"first": 1})
             decision = decide(plan, [first], 10, root)
             self.assertEqual(decision.evictions, [])
             self.assertEqual(decision.jobs, [])
@@ -43,7 +43,7 @@ class PriorityHoldings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             second = self.held(root, "second")
-            plan = Plan(10, 20, (self.model("first"), self.model("second")), ("second",))
+            plan = Plan(10, 20, (self.model("first"), self.model("second")), {"second": 1})
             decision = decide(plan, [second], 10, root)
             self.assertEqual(decision.evictions, [second])
             self.assertEqual([job.model.repo_id for job in decision.jobs], ["first"])
@@ -53,7 +53,7 @@ class PriorityHoldings(unittest.TestCase):
             root = Path(directory)
             first = self.held(root, "first")
             model = PlanModel("first", "first", "", (PlanFile("extra", "extra", 10, 0, 0),))
-            plan = Plan(10, 10, (model,), ("first",))
+            plan = Plan(10, 10, (model,), {"first": 1})
             decision = decide(plan, [first], 10, root)
             self.assertEqual(decision.evictions, [])
             self.assertEqual(decision.jobs, [])
@@ -62,7 +62,7 @@ class PriorityHoldings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             old = self.held(root, "old")
-            plan = Plan(10, 10, (self.model("first"),), ("old",))
+            plan = Plan(10, 10, (self.model("first"),), {"old": 1})
             decision = decide(plan, [old], 10, root)
             self.assertEqual(decision.evictions, [old])
             self.assertEqual([job.model.repo_id for job in decision.jobs], ["first"])
@@ -71,9 +71,9 @@ class PriorityHoldings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.held(root, "first")
-            partial = HeldFile("weights", "first", "first", "first", "first", 5, partial=True)
+            partial = HeldFile("weights", "first", "first", "first", "first", 5, partial=True, placed=0)
             file_path(root, partial).write_bytes(b"x" * 5)
-            plan = Plan(10, 10, (self.model("first"),), ("first",))
+            plan = Plan(10, 10, (self.model("first"),), {"first": 1})
             decision = decide(plan, [partial], 10, root)
             self.assertEqual(decision.evictions, [])
             self.assertEqual([job.model.repo_id for job in decision.jobs], ["first"])
@@ -83,10 +83,10 @@ class PriorityHoldings(unittest.TestCase):
         # partially downloaded file that fills the budget can never be finished.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            partial = HeldFile("weights", "first", "first", "first", "first", 5, partial=True)
+            partial = HeldFile("weights", "first", "first", "first", "first", 5, partial=True, placed=0)
             file_path(root, partial).parent.mkdir(parents=True)
             file_path(root, partial).write_bytes(b"x" * 5)
-            plan = Plan(10, 10, (self.model("first"),), ())
+            plan = Plan(10, 10, (self.model("first"),), {})
             decision = decide(plan, [partial], 10, root)
             self.assertEqual(decision.evictions, [])
             self.assertEqual([job.model.repo_id for job in decision.jobs], ["first"])
@@ -96,7 +96,7 @@ class PriorityHoldings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             old = self.held(root, "old")
-            plan = Plan(5, 10, (self.model("first"),), ("old",))
+            plan = Plan(5, 10, (self.model("first"),), {"old": 1})
             decision = decide(plan, [old], 5, root)
             self.assertEqual(decision.evictions, [])
             self.assertEqual(decision.jobs, [])

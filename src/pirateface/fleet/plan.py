@@ -3,8 +3,9 @@ individual files the network needs most inside the pledged budget, and which hel
 
 import json
 import re
+import time
 import urllib.error
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pirateface.client.api import request
 from pirateface.config import API
@@ -39,8 +40,8 @@ class Plan:
     budget_bytes: int
     allocated_bytes: int
     models: tuple
-    evict: tuple  # file roots, infohashes or infohash/path
-    evict_roots: tuple = ()  # file roots only
+    evict: dict  # held files the site lets go: file root -> its seeder count
+    fetched: float = field(default_factory=time.time)
 
 
 def _number(entry, key):
@@ -61,11 +62,14 @@ def _parse_file(entry):
 
 
 def _parse_evict(entries):
-    """(names, file roots) of the held files the plan lets go. Of an object only file_root counts: its infohash is not
-    the torrent's. This decides what is deleted, so an entry that cannot be read names nothing."""
-    names = tuple(entry for entry in entries if entry and isinstance(entry, str))
-    roots = (entry.get("file_root") for entry in entries if isinstance(entry, dict))
-    return names, tuple(root for root in roots if isinstance(root, str) and _FILE_ROOT.fullmatch(root))
+    """{file root: seeder count} of the held files the plan lets go. An entry's infohash is not the torrent's. This
+    decides what is deleted, so an entry without a usable root and a count above zero names nothing."""
+    evict = {}
+    for entry in entries:
+        root, seeders = (entry.get("file_root"), entry.get("seeders")) if isinstance(entry, dict) else (None, None)
+        if isinstance(root, str) and _FILE_ROOT.fullmatch(root) and type(seeders) is int and seeders > 0:
+            evict[root] = seeders
+    return evict
 
 
 def _parse(body):
@@ -81,7 +85,7 @@ def _parse(body):
             )
             for model in body["models"]
         )
-        evict, evict_roots = _parse_evict(body.get("evict") or [])
+        evict = _parse_evict(body.get("evict") or [])
     except (KeyError, TypeError, ValueError) as e:
         raise Unavailable(f"the Smart Seeding plan's answer is malformed: {e}") from e
     return Plan(
@@ -89,7 +93,6 @@ def _parse(body):
         allocated_bytes=int(_number(body, "allocated_bytes")),
         models=models,
         evict=evict,
-        evict_roots=evict_roots,
     )
 
 

@@ -10,7 +10,8 @@ import contextlib
 import json
 import os
 import re
-from dataclasses import dataclass, field
+import time
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from pirateface._internal.atomic import write_bytes
@@ -78,6 +79,7 @@ class HeldFile:
     torrent_name: str  # the folder the torrent writes under the Smart Seeding directory
     size_bytes: int
     partial: bool = False  # True when the file is only partly on disk: size_bytes is the actual on-disk size
+    placed: float = field(default_factory=time.time, compare=False)  # when its download ended
 
 
 @dataclass
@@ -92,8 +94,14 @@ class Store:
             return
         try:
             body = json.loads(manifest.read_text())
-            self.entries = [HeldFile(**entry) for entry in body["entries"]]
-        except (OSError, ValueError, KeyError, TypeError) as e:
+            # Beside the entries, not in them: pf 0.3.14 and older refuse an entry with a key they do not know.
+            # A file without a time, from such a version, counts as placed now.
+            placed, now = body.get("placed", {}), time.time()
+            self.entries = [
+                HeldFile(**{"placed": placed.get(f"{entry['infohash']}/{entry['path']}", now), **entry})
+                for entry in body["entries"]
+            ]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             raise StoreError(f"could not read the Smart Seeding directory's manifest ({manifest}): {e}") from e
         self._migrate()
 
@@ -117,29 +125,15 @@ class Store:
             print(f"[pirateface] smart-seed: moved {moved} held files into per-torrent folders")
 
     def save(self):
-        write_bytes(
-            self.fleet_dir / MANIFEST,
-            json.dumps({"entries": [entry.__dict__ for entry in self.entries]}, indent=1).encode(),
-        )
+        entries = [asdict(entry) for entry in self.entries]
+        placed = {f"{entry['infohash']}/{entry['path']}": entry.pop("placed") for entry in entries}
+        write_bytes(self.fleet_dir / MANIFEST, json.dumps({"entries": entries, "placed": placed}, indent=1).encode())
 
     def held_roots(self):
         """The distinct file roots held, falling back to the infohash when a plan carried no file root:
         what the plan's holding parameter asks with. Partials are not reported: they are not usable
         files, and the plan must ask the worker to fetch them again."""
         return list(dict.fromkeys(entry.file_root or entry.infohash for entry in self.entries if not entry.partial))
-
-
-def evictable(entries, evict, roots=()):
-    """The held entries the plan's evict list names, by file root, infohash or infohash/path; roots: by file root only."""
-    named = set(evict)
-    return [
-        entry
-        for entry in entries
-        if entry.file_root in named
-        or entry.file_root in roots
-        or entry.infohash in named
-        or f"{entry.infohash}/{entry.path}" in named
-    ]
 
 
 def torrent_dir(fleet_dir, infohash):

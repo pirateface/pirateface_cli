@@ -94,7 +94,7 @@ class _Xet:
             "reconstruction.download_buffer_perfile_size": XET_BUFFER,
             "reconstruction.download_buffer_limit": XET_BUFFER,
         }
-        if "telemetry.enabled" in config:  # not in hf_xet 1.6
+        if "telemetry.enabled" in config.keys():  # noqa: SIM118  # not in hf_xet 1.6; config has no "in"
             settings["telemetry.enabled"] = False
         with self._lock:
             if self._auth_url != auth_url:

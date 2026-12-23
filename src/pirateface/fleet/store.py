@@ -128,17 +128,17 @@ class Store:
         files, and the plan must ask the worker to fetch them again."""
         return list(dict.fromkeys(entry.file_root or entry.infohash for entry in self.entries if not entry.partial))
 
-    def evictable(self, evict):
-        return evictable(self.entries, evict)
 
-
-def evictable(entries, evict):
-    """The held entries the plan's evict list names, by file root, infohash or infohash/path."""
+def evictable(entries, evict, roots=()):
+    """The held entries the plan's evict list names, by file root, infohash or infohash/path; roots: by file root only."""
     named = set(evict)
     return [
         entry
         for entry in entries
-        if entry.file_root in named or entry.infohash in named or f"{entry.infohash}/{entry.path}" in named
+        if entry.file_root in named
+        or entry.file_root in roots
+        or entry.infohash in named
+        or f"{entry.infohash}/{entry.path}" in named
     ]
 
 

@@ -39,14 +39,17 @@ def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0):
     # Partials are on disk but unusable: the plan must still ask the worker to fetch them.
     held_keys = {(entry.infohash, entry.path) for entry in held if not entry.partial}
     occupied = used = store.occupied_bytes(fleet_dir, held)  # used: without the downloads that the reserve drops
-    evict_pool = [entry for entry in store.evictable(held, plan.evict) if entry.infohash not in protected]
+    evict_pool = [
+        entry for entry in store.evictable(held, plan.evict, plan.evict_roots) if entry.infohash not in protected
+    ]
     # The plan's evict list is a set of candidates, not a drop list: order it least priority first
     # (superseded files the plan no longer lists, then the last-ranked models), so the minimum needed
     # is dropped and the most-wanted held files survive.
     ranks = {}
     for rank, model in enumerate(plan.models):
-        ranks[model.infohash] = rank
-        ranks[model.repo_id] = rank
+        ranks.setdefault(model.infohash, rank)
+        ranks.setdefault(model.repo_id, rank)  # a repo listed twice keeps its best rank
+    planned = {(model.infohash, file.path) for model in plan.models for file in model.files}
     evict_pool.sort(key=lambda entry: ranks.get(entry.infohash, ranks.get(entry.repo_id, len(ranks))), reverse=True)
     for rank, model in enumerate(plan.models):
         fitting = []
@@ -77,8 +80,8 @@ def decide(plan, held, budget_bytes, fleet_dir, protected=(), reserve=0):
             for entry in evict_pool:
                 if room + need <= budget_bytes:
                     break
-                if entry in mine:
-                    continue
+                if entry.partial and (entry.infohash, entry.path) in planned:
+                    continue  # an unfinished download that the plan still asks for goes on
                 # Complete files at this priority or higher must remain seeded.
                 if not entry.partial and ranks.get(entry.infohash, ranks.get(entry.repo_id, len(ranks))) <= rank:
                     continue

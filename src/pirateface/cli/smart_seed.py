@@ -83,7 +83,7 @@ def _add_smart_seed_options(fl):
         type=_connections,
         default=None,
         metavar="N",
-        help="with --build: HTTP connections that fetch each file from Hugging Face at once, 1 to 8 (default 4)",
+        help="with --build: connections to Hugging Face's Xet storage at once, 1 to 8 (default 4)",
     )
     fl.add_argument(
         "--client",

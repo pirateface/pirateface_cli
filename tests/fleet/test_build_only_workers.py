@@ -3,7 +3,6 @@
 import base64
 import contextlib
 import hashlib
-import io
 import json
 import os
 import signal
@@ -20,7 +19,7 @@ import libtorrent as lt
 from pirateface import cli, config
 from pirateface.fleet import account, builder, heartbeat, plan, runner, store
 from pirateface.seed import command, user
-from pirateface.work import checkpoint, site, source, state
+from pirateface.work import checkpoint, hf_file, site, state
 
 BUILD = ("seed", "--build")
 MODEL = {"a": b"a" * 200_000, "b": b"b" * 200_000}
@@ -40,8 +39,8 @@ class BuildOnlyWorkers(unittest.TestCase):
             (user, "YES", True),
             (command, "run", Mock(return_value="another mode ran")),  # it could reach a real torrent client
             (site, "request", self.site),
-            (source, "_open", self.hugging_face),
-            (source, "ensure_public_repo", Mock()),
+            (hf_file, "Download", self.hugging_face),
+            (hf_file, "ensure_public_repo", Mock()),
             (heartbeat, "send", Mock()),
             (heartbeat, "start", Mock()),
             (account, "start", Mock()),
@@ -78,12 +77,10 @@ class BuildOnlyWorkers(unittest.TestCase):
         files = [{"path": p, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for p, d in MODEL.items()]
         return 200, {"repoId": repo, "revision": "abc123", "leaseId": f"lease of {repo}", "files": files}
 
-    def hugging_face(self, url, headers, path, start, end, timeout, pause):
+    def hugging_face(self, url, headers, path, offset, size, connections):
         self.on_fetch(path)
         self.fetched.append(path)
-        chunk = io.BytesIO(MODEL[path][start : end + 1])
-        chunk.status, chunk.geturl = 206, lambda: url
-        return chunk, len(MODEL[path])
+        return (chunk for chunk in [MODEL[path][offset:]])
 
     def one_turn(self, wait):
         def turn(running, seconds):

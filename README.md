@@ -79,6 +79,8 @@ After the first successful `pf download` or magnet seed on a machine, one line a
 
 `pf work` streams queued models from Hugging Face into memory and builds their torrents without saving model bytes to disk. By default it processes one file at a time, saving completed pieces and the unfinished file's SHA-256 state every few seconds. Without the native hasher it saves progress at file boundaries. A job whose file list would make a `.torrent` over the 3 MB upload limit is given back before any file is hashed.
 
+Files are read from Xet, Hugging Face's storage, with its own client `hf_xet`. The plain download link is used when a file is not in Xet, when `hf_xet` is not installed, when `HF_HUB_DISABLE_XET=1` is set, and when Xet sends nothing for 30 seconds, which also happens on connections below about 2 MB/s. A file that makes no progress for three minutes on either route is tried again later. `--max-download-rate` holds on average: `hf_xet` can fetch up to about 64 MB ahead of it.
+
 Run `pf work --drain --name box-1` in another terminal to stop a local worker after its current job. Omit `--name` for the unnamed worker. Both commands must share the checkpoint directory. A claim already in flight can finish, and the worker retries a saved lease before exiting. An idle worker exits without asking for another job. A restart ignores earlier drain requests. Use Ctrl-C to interrupt immediately.
 
 Use `pf work --hashing-threads N` (1–256, default 1) to download and hash up to N files of a model concurrently. All streams share one lease and one `--max-download-rate` budget. This helps with sharded models. A single large file still uses one stream. Parallel jobs checkpoint completed files in torrent order. After an interruption, files beyond that saved prefix are read again. If the checkpoint already contains a partial file, the worker finishes that job sequentially to preserve the saved pieces.
@@ -137,7 +139,7 @@ With `--once`, errors that normally trigger `retrying` end the run as `failed`. 
 - `--name b` picks the name yourself. The folder is then `fleet-b`, and the same name cannot run twice.
 - Start a node with a budget before the build-only workers: the first one to start takes the default directory.
 - A second node with a budget needs its own `--dir PATH`, because it uses that much more disk space.
-- `--hashing-threads N` (or `PF_HASHING_THREADS`) and `--connections N` apply to these builds. The defaults are one file at a time and 4 HTTP connections per file. Connections can be 1 to 8. A single large file still uses one hashing thread.
+- `--hashing-threads N` (or `PF_HASHING_THREADS`) and `--connections N` apply to these builds. The defaults are one file at a time and 4 connections to Xet. Connections can be 1 to 8; the plain download link always uses one. A single large file still uses one hashing thread.
 - Without `--build` nothing is built, and models built earlier stay and are seeded.
 - The startup line names the worker. `pf work --drain --name NAME` stops its builds and leaves the seeding running.
 

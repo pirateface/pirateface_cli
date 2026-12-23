@@ -15,7 +15,7 @@ from urllib.request import OpenerDirector
 from pirateface import cli
 from pirateface._internal import key
 from pirateface.seed import user
-from pirateface.work import checkpoint, control, source
+from pirateface.work import checkpoint, control, hf_file
 
 
 class WorkerStatus(unittest.TestCase):
@@ -216,7 +216,7 @@ class WorkerStatus(unittest.TestCase):
 
     def test_a_temporary_failure_of_the_public_check_does_not_cost_the_job(self):
         busy = HTTPError("https://huggingface.co/api/models/org/model", 503, "busy", {}, None)
-        with mock.patch.object(source, "_backoff", return_value=0.0):
+        with mock.patch.object(hf_file, "backoff", return_value=0.0):
             events, err = self.run_job((200, {"ok": True, "status": "approved"}), failures=[busy, TimeoutError()])
         self.assertEqual(events[-1]["phase"], "listed")
         self.assertEqual(self.requests("/api/models/"), 3)
@@ -240,7 +240,7 @@ class WorkerStatus(unittest.TestCase):
                 )
                 self.assertIn(f"could not verify org/model is public (HTTP {code})", self.exit_code)
                 self.assertEqual(self.requests("/api/models/"), 1)
-        with self.subTest(timeout=True), mock.patch.object(source, "_backoff", return_value=0.0):
+        with self.subTest(timeout=True), mock.patch.object(hf_file, "backoff", return_value=0.0):
             events, _err = self.run_job((200, {}), expected=1, visibility=TimeoutError("timed out"))
             self.assertEqual(
                 (events[-1]["phase"], events[-1]["error"], events[-1]["http_status"]),

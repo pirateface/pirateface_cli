@@ -22,7 +22,7 @@ from pathlib import Path
 from threading import Event
 
 BLOCK = 16384
-READ = 4 << 20  # bytes per read in parallel hashing from a source with no read_span()
+READ = 4 << 20  # bytes per read in parallel hashing
 ZERO = bytes(32)
 MIN_EXP, MAX_EXP, TARGET_PIECES = 18, 26, 2000
 # 57k pieces x (20 B v1 + 32 B v2) is about 3 MB, the site's .torrent upload limit.
@@ -238,8 +238,8 @@ def _file_v2(size, leaves, piece_roots, per_piece, plen, piece_pad):
 
 
 def _hash_file_parallel(opener, *, per_piece, plen, piece_pad, padded, keep_sums, keep_blocks, stop):
-    """Hash one file with no shared state, so files can be hashed concurrently: reads whole spans (or READ
-    bytes) into per-file v1 piece hashes, 16 KiB leaves, an optional whole-file SHA-256 and an optional
+    """Hash one file with no shared state, so files can be hashed concurrently: reads READ bytes at a time
+    into per-file v1 piece hashes, 16 KiB leaves, an optional whole-file SHA-256 and an optional
     file of block hashes (a TemporaryFile the caller consumes and closes, or this function on error).
 
     BEP 47 padding aligns every file to a piece boundary in a multi-file torrent, so this file's v1 pieces
@@ -264,8 +264,7 @@ def _hash_file_parallel(opener, *, per_piece, plen, piece_pad, padded, keep_sums
 
     try:
         with opener() as f:
-            spans = hasattr(f, "read_span")
-            while chunk := f.read_span() if spans else f.read(READ):
+            while chunk := f.read(READ):
                 if stop.is_set():
                     raise CancelledError
                 size += len(chunk)
@@ -276,7 +275,7 @@ def _hash_file_parallel(opener, *, per_piece, plen, piece_pad, padded, keep_sums
                 end = len(chunk) - len(chunk) % BLOCK
                 add_leaves([hashlib.sha256(chunk[i : i + BLOCK]).digest() for i in range(0, end, BLOCK)])
                 carry = bytes(chunk[end:])
-                chunk = None  # drop the fetched span before the next read waits for another
+                chunk = None  # drop it before the next read waits for more
             if carry:
                 add_leaves([hashlib.sha256(carry).digest()])
         if padded and size:

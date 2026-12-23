@@ -80,7 +80,7 @@ def register(sub):
         type=arguments._connections,
         default=4,
         metavar="N",
-        help="HTTP connections that fetch each file from Hugging Face at once, 1 to 8 (default 4)",
+        help="connections to Hugging Face's Xet storage at once, 1 to 8 (default 4)",
     )
     w.add_argument("-y", "--yes", action="store_true", help="skip the prompt; only on the user's explicit OK")
 

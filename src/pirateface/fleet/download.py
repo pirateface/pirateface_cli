@@ -15,6 +15,7 @@ from pirateface import config, ui
 from pirateface.client import alerts, api
 from pirateface.client.files import Unsafe, _file_index, files_in
 from pirateface.client.torrent.helpers import _pieces_for
+from pirateface.config import MIN_RATE_BPS
 from pirateface.fleet import hash_trees, store
 from pirateface.magnet import _CHECKING, watch_download
 
@@ -26,7 +27,6 @@ _V2 = re.compile(r"[0-9a-f]{64}")
 # models that download at the same time share that rate, so a slow connection does not fail them all. The deadline
 # is generous and exists so a stuck swarm cannot hold its place indefinitely.
 MIN_RATE_WINDOW = 5 * 60
-MIN_RATE_BPS = 20 * 1024
 DEADLINE_SECONDS = 12 * 3600
 WAITS = "waits"  # what a fetch yields while another torrent learns its hashes: it does nothing and needs no place
 

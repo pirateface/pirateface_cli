@@ -46,6 +46,7 @@ def _seconds(name, default):
 METADATA_TIMEOUT = _seconds("PF_METADATA_TIMEOUT", 30.0)
 STALL_TIMEOUT = _seconds("PF_STALL_TIMEOUT", 60.0)
 PF_ONLY_STALL_TIMEOUT = _seconds("PF_ONLY_STALL_TIMEOUT", 600.0)
+MIN_RATE_BPS = 20 * 1024  # a slower download is stuck; downloads that run at the same time share this
 
 
 def _count(name, default):

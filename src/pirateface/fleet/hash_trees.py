@@ -28,8 +28,8 @@ TREE_RATE = 1 << 30  # bytes of trees a second: what a torrent receives is held 
 FULL_RATE = 256 << 20  # bytes a second: from here on a torrent is not held back at all
 ANSWER_SECONDS = 5  # a peer that was asked for hashes answers by then
 QUIET_SECONDS = 10  # no trees built for this long: what is below LIMIT goes too
+TURN_SECONDS = 600  # the longest a torrent that learns its hashes keeps the next one waiting
 M_MMAP_THRESHOLD = -3
-ALLOW_MISSING = 1  # write_torrent_file: leave out the layers that are not known
 
 
 def _memory():
@@ -58,21 +58,30 @@ class Handle:
         self.patience, self.rate = QUIET_SECONDS, 0
         self.unfinished = False  # whether the last look left trees that miss hashes
         self.asked = False  # whether peers were ever asked for hashes
+        self.turn = None  # when its download began to learn the hashes
         if atp.ti is not None:
             self.examine(atp)
         self.open(atp)
 
     def examine(self, atp):
         """Read which trees peers could make libtorrent build. Without many of them there is nothing to watch."""
-        ti, layers = atp.ti, lt.write_torrent_file(atp, ALLOW_MISSING).get(b"piece layers", {})
-        trees = [
-            (_tree_bytes(size), min(32 * -(-size // ti.piece_length()), 16384))  # a peer sends 512 hashes at a time
-            for _, root, size in _layered(ti)
-            if root not in layers
-        ]
+        trees = _missing_trees(atp)
         self.complete = sum(tree for tree, _ in trees) < WORTH
         self.factor = max((tree // reply for tree, reply in trees), default=1)  # bytes of trees a byte of hashes makes
         self.rate = 0 if self.complete else self.slowest()  # until it is clear that no peer can be asked
+
+    def take_turn(self):
+        self.turn = self.changed = time.monotonic()
+
+    def learning(self):
+        """Whether the next torrent has to wait: this one had its turn, and trees may still be built for it."""
+        now = time.monotonic()
+        return (
+            not self.complete
+            and self.turn is not None
+            and now - self.changed < QUIET_SECONDS
+            and now - self.turn < TURN_SECONDS
+        )
 
     def slowest(self):
         return max(TREE_RATE // self.factor, 16384)
@@ -138,6 +147,24 @@ def remove(handle, *options):
         _get_session().remove_torrent(handle.raw, *options)
 
 
+def _add_again(handle, atp):
+    """Replace the torrent in the session; what it had downloaded is in atp. Call with the handle's lock."""
+    atp.flags = handle.raw.flags()
+    _get_session().remove_torrent(handle.raw)
+    handle.open(atp)
+
+
+def look_for_peers(handle):
+    """Add a torrent again that waited for its turn: its peers left, and libtorrent would try them again only a
+    minute later."""
+    with handle.lock:
+        if data := alerts.resume_data(handle.raw):
+            atp = lt.read_resume_data(data)
+            atp.ti = handle.raw.torrent_file()
+            handle.rate = handle.slowest() if handle.factor else 0  # as at first
+            _add_again(handle, atp)
+
+
 def _saved(infohash):
     return CACHE_DIR / "piece-layers" / infohash
 
@@ -167,6 +194,22 @@ def _layered(ti):
         pad = fs.file_flags(i) & lt.file_storage.flag_pad_file
         if ti.info_hashes().has_v2() and not pad and fs.file_size(i) > ti.piece_length():
             yield i, fs.root(i).to_bytes(), fs.file_size(i)
+
+
+def _missing_trees(atp):
+    """(bytes of its hash tree, bytes of hashes a peer sends at a time) of each file whose piece hashes are missing."""
+    # Only create_torrent shows the layers that a loaded .torrent brought.
+    layers = lt.create_torrent(atp.ti).generate().get(b"piece layers", {})
+    return [
+        (_tree_bytes(size), min(32 * -(-size // atp.ti.piece_length()), 16384))  # 512 hashes at a time
+        for _, root, size in _layered(atp.ti)
+        if root not in layers
+    ]
+
+
+def must_learn(atp):
+    """Whether peers will make libtorrent build large trees. A magnet does not tell, so it counts as one that does."""
+    return atp.ti is None or sum(tree for tree, _ in _missing_trees(atp)) >= WORTH
 
 
 def _layer(tree, size, piece_length):
@@ -278,10 +321,8 @@ def _swap(infohash, handle, quiet):
     if spare >= WORTH:
         atp = lt.read_resume_data(lt.bencode(params))
         atp.ti = lt.torrent_info(lt.bencode({b"info": info, b"piece layers": layers}))
-        atp.flags = raw.flags()
         handle.rate = 0 if complete else handle.slowest()
-        _get_session().remove_torrent(raw)
-        handle.open(atp)
+        _add_again(handle, atp)
     handle.complete = complete
     return spare if spare >= WORTH else 0
 

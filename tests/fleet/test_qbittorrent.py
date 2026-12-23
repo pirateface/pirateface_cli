@@ -491,7 +491,7 @@ class Fetch(Base):
 
         session = self.partly(gone)
         held = Store(self.fleet)
-        runner._fetch(SimpleNamespace(model=_model(), files=_model().files), held, session)
+        runner._fetch_all([SimpleNamespace(model=_model(), files=_model().files)], held, session)
         self.assertEqual([(e.path, e.partial) for e in held.entries], [("a.bin", True)])
 
     @unittest.skipIf(os.name == "nt", "os.kill ends the process on Windows")
@@ -513,7 +513,7 @@ class Fetch(Base):
 
         session, held = self.partly(kill), Store(self.fleet)
         with mock.patch.object(session, "_stopped"), self.assertRaises(Killed):  # a kill runs no cleanup
-            runner._fetch(SimpleNamespace(model=_model(), files=_model().files), held, session)
+            runner._fetch_all([SimpleNamespace(model=_model(), files=_model().files)], held, session)
         again = Store(self.fleet)
         again.load()
         self.assertIn(("a.bin", True, 3000), [(e.path, e.partial, e.full_bytes) for e in again.entries])

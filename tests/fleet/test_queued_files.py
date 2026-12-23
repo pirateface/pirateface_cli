@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import tempfile
+import threading
 import unittest
 import warnings
 from pathlib import Path
@@ -72,7 +73,8 @@ class QueuedFiles(unittest.TestCase):
             seen.append([names[rate["file_root"]] for rate in json.loads(data)["file_rates"]])
             return contextlib.nullcontext(io.BytesIO(b"{}"))
 
-        def fetch(model, files):
+        def fetching(model, files, _sharing, _started):
+            yield False
             budget, held, live, node, name = beat
             heartbeat.send(budget, held.entries, live, node, name)  # what the five minute timer does
             if files[0].path in failing:
@@ -80,17 +82,22 @@ class QueuedFiles(unittest.TestCase):
             self.write(files[0].path)
             return "m", files
 
+        def sleep(seconds):
+            # The wait for the next plan, not a look at the downloads.
+            if seconds > 1 and threading.current_thread() is threading.main_thread():
+                raise Done
+
         client = runner.Session(self.fleet)
         client.handles[self.infohash] = self.handle
         client.resume = lambda held: None
-        client.fetch = fetch
+        client.fetching = fetching
         args = SimpleNamespace(budget=50, build=False, dir=str(self.fleet), max_down=None, max_up=None)
         args.stats_dir = args.unrecorded = args.name = None
         answer = plan.Plan(50, 0, tuple(self.model(name) for name in names), ())
         with (
             mock.patch.object(runner, "client_of", return_value=client),
             mock.patch.object(runner.plan, "fetch", return_value=answer),
-            mock.patch.object(runner.time, "sleep", side_effect=Done),
+            mock.patch.object(runner.time, "sleep", side_effect=sleep),
             mock.patch.object(heartbeat, "start", side_effect=lambda *a: beat.extend(a)),
             mock.patch.object(heartbeat, "read_key", return_value=None),
             mock.patch.object(heartbeat, "request", request),

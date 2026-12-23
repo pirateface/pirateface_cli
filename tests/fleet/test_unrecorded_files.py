@@ -181,13 +181,13 @@ class HandleUnrecordedTests(unittest.TestCase):
         kept = torrent_dir(self.fleet, C) / "new" / "new.bin"
         _write(kept, 12)
 
-        def stopped(_model, files, started):
+        def stopped(_model, files, _sharing, started):
             started("new", files)
             raise KeyboardInterrupt
 
         job = apply.FetchJob(_plan_for(14 * BLOCK).models[0], _plan_for(14 * BLOCK).models[0].files)
         with self.assertRaises(KeyboardInterrupt):
-            runner._fetch(job, self.held, mock.Mock(**{"fetch.side_effect": stopped}))
+            runner._fetch_all([job], self.held, mock.Mock(downloads=1, **{"fetching.side_effect": stopped}))
         entry = next(entry for entry in self.held.entries if entry.infohash == C)
         self.assertEqual((entry.partial, entry.full_bytes), (True, 0))
 

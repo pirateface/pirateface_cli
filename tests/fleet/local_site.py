@@ -16,18 +16,28 @@ import libtorrent as lt
 
 SRC = Path(__file__).parents[2] / "src"
 # The public trackers are the one address PF_API does not replace.
-PF = "from pirateface.client import api; api.TRACKERS[:] = {}; from pirateface import cli; cli.main()"
+PF = "from pirateface.client import api; api.TRACKERS[:] = {}; {}\nfrom pirateface import cli; cli.main()"
 
 
 class LocalSite:
-    """models: {repo id: {path: bytes}}, in plan order. listed: the plan's paths of a model, default all of them."""
+    """models: {repo id: {path: bytes}}, in plan order. listed: the plan's paths of a model, default all of them.
+    slow: repo ids whose bytes are not sent before release(); as a dict, the bytes per second until then."""
 
-    def __init__(self, test, models, listed=None):
+    def __init__(self, test, models, listed=None, slow=()):
         self.root = Path(test.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.fleet = self.root / "cache" / "fleet"
+        self.slow = {repo_id: threading.Event() for repo_id in slow}
+        self.rates = slow if isinstance(slow, dict) else {}
+        self.hang = set()  # paths of .torrents not answered before released is set
+        test.addCleanup(self.release)
+        self.asked = []  # the repo id of every request for a model's bytes
+        self.beats = []
+        self.evict = []
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler(list(models)))
         test.addCleanup(self.server.server_close)
         test.addCleanup(self.server.shutdown)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.server.handle_error = lambda *_: None  # pf was stopped during an answer
         self.torrents, self.models = {}, []
         self.cut = None  # answer a request with this many bytes, then nothing until released is set
         self.cut_path = ""  # only for files whose path ends so
@@ -63,24 +73,31 @@ class LocalSite:
         self.torrents[f"/api/torrents/{infohash}.torrent"] = data
         return infohash
 
-    def _handler(site):
+    def _handler(site, repo_ids):
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
-            def answer(self, status, body, cut=None, **headers):
+            def answer(self, status, body, cut=None, pause=None, **headers):
                 self.send_response(status)
                 for name, value in {"Content-Length": len(body), **headers}.items():
                     self.send_header(name.replace("_", "-"), value)
                 self.end_headers()
-                self.wfile.write(body[:cut])
+                for at in range(0, len(body[:cut]), 4096):
+                    self.wfile.write(body[:cut][at : at + 4096])
+                    if pause:
+                        pause(4096)
 
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
-                plan = {"budget_bytes": 1 << 30, "allocated_bytes": 0, "models": site.models, "evict": []}
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path.endswith("/heartbeat"):
+                    site.beats.append(body)
+                plan = {"budget_bytes": 1 << 30, "allocated_bytes": 0, "models": site.models, "evict": site.evict}
                 site.plans += self.path.endswith("/plan")
                 self.answer(200, json.dumps(plan).encode())
 
             def do_GET(self):
+                if self.path in site.hang:
+                    site.released.wait()
                 if self.path in site.torrents:
                     if site.hold_torrents:
                         site.released.wait()
@@ -97,12 +114,19 @@ class LocalSite:
                     return self.answer(200, lt.bencode({b"interval": 1800, b"peers": peers}))
                 if not self.path.startswith("/web/"):
                     return self.answer(404, b"")
+                folder = self.path.split("/")[2]
+                repo_id = repo_ids[int(folder.removeprefix("model-"))]
+                site.asked.append(repo_id)
+                rate = site.rates.get(repo_id)
+                if repo_id in site.slow and not rate:
+                    site.slow[repo_id].wait()
                 data = (site.root / urllib.parse.unquote(self.path[1:])).read_bytes()
                 first, last = self.headers["Range"].removeprefix("bytes=").split("-")
                 body = data[int(first) : int(last) + 1]
                 cut = site.cut if self.path.endswith(site.cut_path) else None
                 site.sent += len(body[:cut])
-                self.answer(206, body, cut, Content_Range=f"bytes {first}-{last}/{len(data)}")
+                pause = (lambda sent: site.slow[repo_id].wait(sent / rate)) if rate else None
+                self.answer(206, body, cut, pause, Content_Range=f"bytes {first}-{last}/{len(data)}")
                 if cut is not None:
                     site.released.wait()
                     self.close_connection = True
@@ -112,9 +136,23 @@ class LocalSite:
 
         return Handler
 
-    def pf_seed(self, *options, terminal=None, tracker=False, poll=None, environ=None):
+    def release(self, *repo_ids):
+        """Send the bytes of these slow models, default all of them."""
+        for repo_id in repo_ids or self.slow:
+            self.slow[repo_id].set()
+
+    def held(self):
+        """The repo ids whose files the manifest records as whole."""
+        try:
+            entries = json.loads((self.fleet / "state.json").read_text())["entries"]
+        except OSError:  # not there yet, or on Windows just being replaced
+            return set()
+        return {entry["repo_id"] for entry in entries} - {entry["repo_id"] for entry in entries if entry["partial"]}
+
+    def pf_seed(self, *options, terminal=None, tracker=False, poll=None, environ=None, setup=""):
         """pf seed --budget in its own process, stdout and stderr in one pipe. terminal: a file descriptor to use
-        for all three instead. tracker: announce to this site. poll: seconds between two plans."""
+        for all three instead. tracker: announce to this site. poll: seconds between two plans.
+        setup: Python to run before it."""
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PF_", "PIRATEFACE_"))}
         env |= {
             "PYTHONPATH": str(SRC),
@@ -128,7 +166,7 @@ class LocalSite:
             "PF_LISTEN": "127.0.0.1:0",
             "PF_NO_DHT": "1",
         } | (environ or {})
-        code = PF.format([f"{self.url}/announce"] if tracker else [])
+        code = PF.format([f"{self.url}/announce"] if tracker else [], setup)
         if poll:
             code = f"from pirateface.fleet import runner; runner.POLL_SECONDS = {poll}; {code}"
         return subprocess.Popen(

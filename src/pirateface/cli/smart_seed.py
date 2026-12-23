@@ -5,12 +5,14 @@ from pirateface.cli.arguments import _budget_or_zero, _connections, _hashing_thr
 
 _SMART_SEED_DESCRIPTION = (
     "Smart Seeding pledges a disk budget. The node downloads the individual model files the network "
-    "needs most -- ranked by scarcity and demand -- into a dedicated folder, and seeds them from there. It "
+    "needs most -- ranked by scarcity and demand -- into a dedicated folder, and seeds them from there, "
+    "up to four models at a time. It "
     "re-checks the plan about every 45 minutes and evicts only the files the plan names, and only when "
     "higher-priority files need the space. Files are only ever placed inside the Smart Seeding directory; user "
     "download folders are never touched. A saved account key is announced on its own tracker, which is what "
     "seeding points are counted from. Keeps running to keep seeding; Ctrl-C stops it. With --client "
-    "qbittorrent the torrents run in qBittorrent instead, which keeps seeding after pf stops; pf runs to follow the plan."
+    "qbittorrent the torrents run in qBittorrent instead, one new model at a time, which keeps seeding after pf stops; "
+    "pf runs to follow the plan."
 )
 
 

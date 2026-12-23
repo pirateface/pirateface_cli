@@ -21,7 +21,7 @@ from pirateface._internal.key import KEY_FILE, read_key
 from pirateface.client.files import Unsafe, _relative, files_in
 from pirateface.client.torrent.session import goodbye
 from pirateface.fleet import account, apply, hash_trees, heartbeat, plan
-from pirateface.fleet.download import FetchError, Unusable, _torrent_params, fetch_model
+from pirateface.fleet.download import WAITS, FetchError, Unusable, _torrent_params, fetch_model
 from pirateface.fleet.node import node_id
 from pirateface.fleet.plan import PlanFile, PlanModel
 from pirateface.fleet.rates import RateSnapshot
@@ -55,6 +55,9 @@ JITTER = 0.25
 BACKOFF_START = 60  # the first pause after a failed fetch or apply; doubles to the cap
 BACKOFF_CAP = 30 * 60
 ASK_SECONDS = 120  # the startup question about unrecorded files; no answer keeps them
+DOWNLOADS = 4  # models downloaded at once: enough that a slow one leaves others running, at little more memory
+FETCH_STEP_SECONDS = 0.25  # between two looks at the running downloads
+_DONE = object()
 
 
 class Session:
@@ -62,6 +65,7 @@ class Session:
     pf runs. fleet/qbittorrent.py has the same calls for qBittorrent. handles maps each infohash to its open handle."""
 
     name = "pf's own BitTorrent session"
+    downloads = DOWNLOADS
 
     def __init__(self, fleet_dir):
         self.fleet_dir = fleet_dir
@@ -81,9 +85,10 @@ class Session:
         while any(_checking(self.handles.get(infohash)) for infohash in infohashes):
             time.sleep(0.25)
 
-    def fetch(self, model, files, started):
-        """(the torrent's folder name, the files placed), or FetchError. started: see fetch_model."""
-        return fetch_model(model, files, self.fleet_dir, self.handles, started)
+    def fetching(self, model, files, sharing, started):
+        """A generator that yields while it waits, then returns (the torrent's folder name, the files placed), or
+        raises FetchError. See fetch_model."""
+        return fetch_model(model, files, self.fleet_dir, self.handles, sharing, started)
 
     @contextlib.contextmanager
     def dropping(self, entry, last):
@@ -380,13 +385,9 @@ def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0
         stats.begin_plan(len(decision.skipped))
     for entry in decision.evictions:
         _evict(entry, fleet_dir, held, client)
-    held.queued = list(decision.jobs)  # what the heartbeat reports as on its way
-    for job in decision.jobs:
-        if stats:
-            stats.phase("fetching")
-        _fetch(job, held, client, stats)
-        held.queued.remove(job)
-        held.save()  # a fetch can take hours: a restart must not lose what earlier ones placed
+    if stats and decision.jobs:
+        stats.phase("fetching")
+    _fetch_all(decision.jobs, held, client, stats)
     _say_full(budget_bytes, fleet_dir, held, len(decision.skipped), reserve)
     held.save()
 
@@ -633,11 +634,60 @@ def _record_fetched(held, model, name, placed, partials, started=()):
         )
 
 
-def _fetch(job, held, client, stats=None):
-    """Download one model's missing files, then record them. A model whose bytes did not arrive keeps
-    whatever files did: libtorrent re-checks them on the next attempt instead of starting over. Placed
-    files are recorded complete; files with partial bytes on disk are recorded as partials so the
-    disk budget counts them and they can be evicted like any other held file."""
+def _fetch_all(jobs, held, client, stats=None):
+    """Download the jobs' files, client.downloads models at once, started in plan order. Everything runs on this
+    thread, one step of each download after the other, so only this thread changes the manifest. A model that is slow
+    beside others stops and goes on after them, alone and from what it has: only then is it known whether its peers
+    are slow or the connection was shared."""
+    waiting, running, alone = list(jobs), {}, []  # running: infohash -> (job, its _fetch)
+    in_line = set()  # the infohashes of those that wait for another torrent's hashes; they take none of the places
+
+    def active():
+        return len(running) - len(in_line)
+
+    try:
+        while waiting or running:
+            started = False
+            # Those in line come last, so that they get a place that became free before a new one does.
+            for infohash, (job, fetch) in sorted(running.items(), key=lambda item: item[0] in in_line):
+                if infohash in in_line and active() >= client.downloads:
+                    continue
+                in_line.discard(infohash)
+                state = next(fetch, _DONE)
+                if state is _DONE:
+                    del running[infohash]
+                    held.save()  # a fetch can take hours: a restart must not lose what earlier ones placed
+                elif state is WAITS:
+                    in_line.add(infohash)
+                elif state and active() > 1:
+                    fetch.close()
+                    del running[infohash]
+                    alone.append(job)
+                    waiting.append(job)
+                    repo_id = ui.printable(job.model.repo_id)
+                    ui.say(f"[pirateface] smart-seed: {repo_id} is slow; it goes on after the others")
+                    break  # the others may be fast enough without it
+            for job in list(waiting):
+                # Two jobs on one torrent take turns: each selects its own files on the one handle.
+                free = not running if job in alone else active() < client.downloads
+                if free and job.model.infohash not in running:
+                    running[job.model.infohash] = job, _fetch(job, held, client, active, stats)
+                    waiting.remove(job)
+                    started = True
+            held.queued = [*(job for job, _ in running.values()), *waiting]  # what the heartbeat reports as on its way
+            if running and not started:
+                time.sleep(FETCH_STEP_SECONDS)
+    finally:
+        held.queued = []
+        for _, fetch in running.values():  # an error or Ctrl-C: none may go on downloading unwatched
+            fetch.close()
+
+
+def _fetch(job, held, client, sharing, stats=None):
+    """Download one model's missing files, then record them; a generator that yields while it waits. A model whose
+    bytes did not arrive keeps whatever files did: libtorrent re-checks them on the next attempt instead of starting
+    over. Placed files are recorded complete; files with partial bytes on disk are recorded as partials so the disk
+    budget counts them and they can be evicted like any other held file."""
     model = job.model
 
     def started(name, files):
@@ -651,7 +701,7 @@ def _fetch(job, held, client, stats=None):
         held.save()
 
     try:
-        name, placed = client.fetch(model, job.files, started)
+        name, placed = yield from client.fetching(model, job.files, sharing, started)
         partials = ()
         failed = False
     except (FetchError, RuntimeError, TimeoutError, OSError) as e:
@@ -659,7 +709,7 @@ def _fetch(job, held, client, stats=None):
         if stats:
             stats.failed(e)
         prefix = "" if isinstance(e, FetchError) else f"{model.repo_id}: "
-        print(f"[pirateface] smart-seed: {ui.printable(f'{prefix}{e}')}; its held files are kept, asking again later")
+        ui.say(f"[pirateface] smart-seed: {ui.printable(f'{prefix}{e}')}; its held files are kept, asking again later")
         name = getattr(e, "torrent_name", None)
         placed = getattr(e, "placed", ())
         partials = getattr(e, "partials", ())

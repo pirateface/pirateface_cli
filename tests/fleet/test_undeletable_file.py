@@ -30,13 +30,14 @@ class UndeletableFile(unittest.TestCase):
             plan = Plan(20, 17, (small, big), (old.infohash,))
             client = runner.Session(fleet)
 
-            def fetch(model, files, started):
+            def fetching(model, files, _sharing, started):
+                yield
                 file_path(fleet, HeldFile(files[0].path, "", model.infohash, "", "m", 0)).parent.mkdir(parents=True)
                 (fleet / model.infohash / "m" / files[0].path).write_bytes(b"y" * files[0].size_bytes)
                 return "m", files
 
             with (
-                mock.patch.object(client, "fetch", side_effect=fetch) as fetched,
+                mock.patch.object(client, "fetching", side_effect=fetching) as fetched,
                 mock.patch.object(Path, "unlink", side_effect=PermissionError("denied")) as deleted,
             ):
                 with self.assertRaises(PermissionError):

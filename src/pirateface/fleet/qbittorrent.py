@@ -254,6 +254,7 @@ class QBittorrentSession:
     Smart Seeding torrent and rebalanced as they come and go."""
 
     name = "qBittorrent"
+    downloads = 1  # the download cap is set per torrent, and fetch() blocks
 
     def __init__(self, fleet_dir, max_down=0, max_up=0, qbt=None):
         self.fleet_dir = Path(fleet_dir)
@@ -277,6 +278,11 @@ class QBittorrentSession:
             raise Unusable(f"could not check that qBittorrent can run Smart Seeding: {e}") from e
 
     # -- the client calls ------------------------------------------------------------------------------------
+
+    def fetching(self, model, files, _sharing, started):
+        """fetch() as the runner drives it: in one step."""
+        yield from ()
+        return self.fetch(model, files, started)
 
     def fetch(self, model, files, started=lambda name, files: None):
         """Download the model's selected files into the Smart Seeding directory, as download.fetch_model does

@@ -37,6 +37,8 @@ def _get_session():
             "urlseed_wait_retry": 2,
             # libtorrent keeps 5 active seeds by default and pauses the others, even in the middle of an upload.
             "active_seeds": -1,
+            # It also runs only 3 downloads at once and pauses the others, which then look stalled.
+            "active_downloads": -1,
             # The tracker hands out a 60s interval to peers that are moving data; libtorrent's default floor is 300s.
             "min_announce_interval": 60,
             # The session destructor waits on UPnP unmapping the router port, which can take 20s+ and outlast Ctrl-C.

@@ -19,6 +19,9 @@ from tests.fleet.local_site import LocalSite
 PIECE = 16 << 20
 UNWANTED = 32  # files of 8 GiB; the hash tree of each takes 32 MiB
 WANTED = os.urandom(12 << 20)
+OFF = dict.fromkeys(("enable_dht", "enable_lsd", "enable_upnp", "enable_natpmp"), False) | {
+    "listen_interfaces": "127.0.0.1:0"
+}
 
 
 def _root(hashes):
@@ -27,24 +30,24 @@ def _root(hashes):
     return hashes[0]
 
 
-def _torrent():
+def _torrent(folder=b"m", wanted=WANTED):
     """(info, piece layers) of a hybrid torrent of 256 GiB of which only model.bin exists anywhere."""
     tree, layers, files, pieces = (
         {},
         {},
         [],
-        os.urandom(20 * 512 * UNWANTED) + hashlib.sha1(WANTED, usedforsecurity=False).digest(),
+        os.urandom(20 * 512 * UNWANTED) + hashlib.sha1(wanted, usedforsecurity=False).digest(),
     )
     for number in range(UNWANTED):
         name, hashes = b"big-%02d.bin" % number, [os.urandom(32) for _ in range(512)]
         layers[_root(hashes)] = b"".join(hashes)
         tree[name] = {b"": {b"length": 512 * PIECE, b"pieces root": _root(hashes)}}
         files.append({b"length": 512 * PIECE, b"path": [name]})
-    blocks = [hashlib.sha256(WANTED[i : i + 16384]).digest() for i in range(0, len(WANTED), 16384)]
-    blocks += [bytes(32)] * (1024 - len(blocks))
-    tree[b"model.bin"] = {b"": {b"length": len(WANTED), b"pieces root": _root(blocks)}}
-    files.append({b"length": len(WANTED), b"path": [b"model.bin"]})
-    info = {b"file tree": tree, b"files": files, b"meta version": 2, b"name": b"m", b"piece length": PIECE}
+    blocks = [hashlib.sha256(wanted[i : i + 16384]).digest() for i in range(0, len(wanted), 16384)]
+    blocks += [bytes(32)] * (2 ** (len(blocks) - 1).bit_length() - len(blocks))
+    tree[b"model.bin"] = {b"": {b"length": len(wanted), b"pieces root": _root(blocks)}}
+    files.append({b"length": len(wanted), b"path": [b"model.bin"]})
+    info = {b"file tree": tree, b"files": files, b"meta version": 2, b"name": folder, b"piece length": PIECE}
     return info | {b"pieces": pieces}, layers
 
 
@@ -55,10 +58,6 @@ def _anonymous(pid):
 
 
 class HashMemoryTests(unittest.TestCase):
-    OFF = dict.fromkeys(("enable_dht", "enable_lsd", "enable_upnp", "enable_natpmp"), False) | {
-        "listen_interfaces": "127.0.0.1:0"
-    }
-
     def setUp(self):
         self.site = LocalSite(self, {})
         info, layers = _torrent()
@@ -69,7 +68,7 @@ class HashMemoryTests(unittest.TestCase):
         self.site.models.append({"repo_id": "org/model", "infohash": self.infohash, "files": listing})
         (self.site.root / "peer" / "m").mkdir(parents=True)
         (self.site.root / "peer" / "m" / "model.bin").write_bytes(WANTED)
-        self.peer = lt.session(self.OFF)
+        self.peer = lt.session(OFF)
         self.addCleanup(self.close)
         params = lt.add_torrent_params()
         params.ti, params.save_path, params.upload_limit = full, str(self.site.root / "peer"), 2 << 20
@@ -88,7 +87,7 @@ class HashMemoryTests(unittest.TestCase):
     def learning(self, limit, cache):
         """model.bin's torrent without `piece layers`, open in this process, once every hash is known.
         Yields (session, handle, the libtorrent handle it had first)."""
-        session = lt.session(self.OFF)
+        session = lt.session(OFF)
         params = lt.add_torrent_params()
         params.ti, params.save_path = lt.torrent_info(self.bare), str(self.site.root / "leech")
         params.flags |= lt.torrent_flags.default_dont_download
@@ -137,7 +136,7 @@ class HashMemoryTests(unittest.TestCase):
 
     def download(self, port, torrent, flags):
         """model.bin, as another client gets it from a port of this machine."""
-        client, folder = lt.session(self.OFF), self.site.root / f"client-{flags}"
+        client, folder = lt.session(OFF), self.site.root / f"client-{flags}"
         params = lt.add_torrent_params()
         params.ti, params.save_path = lt.torrent_info(torrent), str(folder)
         params.flags |= lt.torrent_flags.default_dont_download
@@ -195,7 +194,8 @@ class WhatCountsAsHashes(unittest.TestCase):
             (alerts, "hash_requests", lambda _: self.asked),
         ):
             self.enterContext(mock.patch.object(target, name, value, create=True))
-        handles = {"infohash": hash_trees.add(params)}
+        self.handle = hash_trees.add(params)
+        handles = {"infohash": self.handle}
         self.at_first = params.download_limit
         hash_trees.watch(handles)
         self.addCleanup(handles.clear)
@@ -212,6 +212,19 @@ class WhatCountsAsHashes(unittest.TestCase):
         self.asked, self.memory = 64, 1 << 30
         self.status.total_download += UNWANTED * 16384
         self.assertTrue(self.wait(lambda: self.swap.called, 3))
+
+    def test_its_turn_lasts_while_trees_are_built_and_ends_when_peers_send_no_hashes(self):
+        self.enterContext(mock.patch.object(hash_trees, "QUIET_SECONDS", 1))
+        self.handle.take_turn()
+        for _ in range(20):
+            self.asked, self.memory = self.asked + 1, self.memory + (32 << 20)
+            self.status.total_download += 16384
+            time.sleep(0.1)
+        self.assertTrue(self.handle.learning())
+        for _ in range(20):  # asked, and refused
+            self.asked += 1
+            time.sleep(0.1)
+        self.assertFalse(self.handle.learning())
 
     def limit(self):
         return ([self.at_first] + [call.args[0] for call in self.raw.set_download_limit.call_args_list])[-1]

@@ -58,22 +58,30 @@ def _wait_metadata(h):
 
 class StallClock:
     """When a download counts as stuck: no new payload for STALL_TIMEOUT and, for Smart Seeding, an average below
-    min_rate_bps once min_rate_window has passed, or a total past deadline_seconds."""
+    min_rate_bps once min_rate_window has passed, or a total past deadline_seconds. Downloads that run at the same
+    time share the connection, so for as long as they do each needs only its share of min_rate_bps, and only its share
+    of the time counts towards the deadline."""
 
     def __init__(self, received, min_rate_bps=None, min_rate_window=None, deadline_seconds=None):
         self.start = self.last_change = time.monotonic()
         self.start_received, self.last_received = received, None
+        self.last_check, self.needed = self.start, 0.0  # needed: the bytes min_rate_bps asks for so far
+        self.used = 0.0  # the seconds that count towards the deadline
         self.min_rate_bps, self.min_rate_window = min_rate_bps, min_rate_window
         self.deadline_seconds = deadline_seconds
 
-    def check(self, received, checking):
-        """Raises TimeoutError when the download, with this much payload received so far, is stuck."""
+    def check(self, received, checking, sharing=1):
+        """Raises TimeoutError when the download, with this much payload received so far, is stuck. sharing: how many
+        downloads run now, this one included."""
         now = time.monotonic()
+        share = (now - self.last_check) / sharing
+        self.needed, self.used = self.needed + share * (self.min_rate_bps or 0), self.used + share
+        self.last_check = now
         if checking:
             # A hash check is not a stall: the stall clock, the rate window and the deadline start once it ends.
             # ponytail: this also extends the deadline by the check time; a separate clock if that ever matters.
             self.start = self.last_change = now
-            self.start_received = received
+            self.start_received, self.needed, self.used = received, 0.0, 0.0
         elif received < (self.last_received or 0):  # the torrent was added again, and counts from 0
             self.start_received -= self.last_received - received
         if received != self.last_received:
@@ -81,16 +89,32 @@ class StallClock:
         elif now - self.last_change > config.STALL_TIMEOUT:
             raise TimeoutError(f"stalled for {config.STALL_TIMEOUT:.0f}s")
         elapsed = now - self.start
-        if self.deadline_seconds is not None and elapsed > self.deadline_seconds:
+        if self.deadline_seconds is not None and self.used > self.deadline_seconds:
             raise TimeoutError(f"exceeded a {self.deadline_seconds / 3600:.1f} h deadline")
         if self.min_rate_bps is not None and elapsed > self.min_rate_window:
-            average = (received - self.start_received) / elapsed
-            if average < self.min_rate_bps:
-                raise TimeoutError(f"averaged {average / 1024:.1f} KiB/s over {elapsed:.0f}s")
+            got = received - self.start_received
+            if got < self.needed:
+                raise TimeoutError(f"averaged {got / elapsed / 1024:.1f} KiB/s over {elapsed:.0f}s")
+
+    def slow(self):
+        """Whether it averages less than all of min_rate_bps: enough for its share, but not on its own."""
+        elapsed = self.last_check - self.start
+        if self.min_rate_bps is None or elapsed <= self.min_rate_window:
+            return False
+        return self.last_received - self.start_received < self.min_rate_bps * elapsed
 
 
-def _wait_download(h, ti, real, total, min_rate_bps=None, min_rate_window=None, deadline_seconds=None):
-    """Block until every real file has its full bytes, showing the same status line the site path uses.
+def _wait_download(h, ti, real, total):
+    """Block until every real file has its full bytes, showing the same status line the site path uses."""
+    for _ in watch_download(h, ti, real, total):
+        time.sleep(0.25)
+
+
+def watch_download(
+    h, ti, real, total, min_rate_bps=None, min_rate_window=None, deadline_seconds=None, sharing=lambda: 1
+):
+    """One look at the download per step, until every real file has its full bytes: the caller waits between steps,
+    so it can watch several downloads at once. Yields whether the download is slow (see StallClock).
 
     A trickle (a few KB/s on a multi-GB file) would otherwise reset the 60s zero-byte stall timer forever,
     so the smart-seed path can pass a minimum sustained average rate and/or an overall deadline: both are
@@ -115,7 +139,7 @@ def _wait_download(h, ti, real, total, min_rate_bps=None, min_rate_window=None, 
             if not finished:
                 if st.errc.value():
                     raise RuntimeError(f"torrent error: {st.errc.message()}")
-                clock.check(st.total_payload_download, st.state in _CHECKING)
+                clock.check(st.total_payload_download, st.state in _CHECKING, sharing())
             bar.total, bar.n = total, done
             ui.set_status(
                 bar,
@@ -123,7 +147,7 @@ def _wait_download(h, ti, real, total, min_rate_bps=None, min_rate_window=None, 
             )
             if finished:
                 return
-            time.sleep(0.25)
+            yield clock.slow()
     finally:
         bar.close()
 

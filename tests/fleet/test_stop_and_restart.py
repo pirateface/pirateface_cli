@@ -83,11 +83,13 @@ class UnfinishedDownload(Case):
             {"org/big": ["big.bin"], "org/new": ["new.bin"]},
         )
         site.cut = 3 * MB
+        both, site.models = site.models, site.models[:1]  # not the new one yet: pf downloads several at once
         pf = self.start(site)
         self.wait_for(lambda: site.sent and self.on_disk(site) > 2 * MB)
         pf.kill()
         pf.wait()
         site.cut, site.sent = None, 0
+        site.models = both
         site.released.set()
         return site
 
@@ -211,6 +213,7 @@ class CompleteFiles(Case):
             {"org/new": ["new.bin"]},
         )
         site.cut, site.cut_path = MB, "b.bin"
+        new = site.models.pop()  # not yet: pf downloads several at once
         pf = self.start(site)
         file = site.root / "cache" / "fleet" / site.models[0]["infohash"] / "model-0" / "a.bin"
         whole = (site.root / "web" / "model-0" / "a.bin").read_bytes()
@@ -219,7 +222,8 @@ class CompleteFiles(Case):
         pf.wait()
         site.cut = None
         site.released.set()
-        site.torrent = f"/api/torrents/{site.models.pop(0)['infohash']}.torrent"
+        site.torrent = f"/api/torrents/{site.models[0]['infohash']}.torrent"
+        site.models = [new]
         return site, file
 
     def test_a_smaller_budget_gives_up_the_incomplete_shard_and_keeps_the_whole_one(self):

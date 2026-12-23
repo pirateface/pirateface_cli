@@ -5,25 +5,30 @@ open so the session seeds what was downloaded."""
 
 import contextlib
 import re
+import threading
+import time
+from concurrent.futures import Future
 
 import libtorrent as lt
 
 from pirateface import config, ui
 from pirateface.client import alerts, api
 from pirateface.client.files import Unsafe, _file_index, files_in
-from pirateface.client.torrent.helpers import _pieces_for, _wait_until
+from pirateface.client.torrent.helpers import _pieces_for
 from pirateface.fleet import hash_trees, store
-from pirateface.magnet import _CHECKING, _wait_download
+from pirateface.magnet import _CHECKING, watch_download
 
 _V1 = re.compile(r"[0-9a-f]{40}")
 _V2 = re.compile(r"[0-9a-f]{64}")
 
-# A trickle (a few KB/s on a multi-GB file) must not block the sequential plan loop for days.
+# A trickle (a few KB/s on a multi-GB file) must not hold one of the plan's few downloads for days.
 # Once a fetch has run for MIN_RATE_WINDOW, an average sustained rate below MIN_RATE_BPS counts as a stall;
-# the deadline is generous and exists so a stuck swarm cannot hold the loop indefinitely.
+# models that download at the same time share that rate, so a slow connection does not fail them all. The deadline
+# is generous and exists so a stuck swarm cannot hold its place indefinitely.
 MIN_RATE_WINDOW = 5 * 60
 MIN_RATE_BPS = 20 * 1024
 DEADLINE_SECONDS = 12 * 3600
+WAITS = "waits"  # what a fetch yields while another torrent learns its hashes: it does nothing and needs no place
 
 
 class FetchError(Exception):
@@ -98,31 +103,59 @@ def _partial_size(path, verified_bytes):
     return size
 
 
+def _in_background(call, *args):
+    """What call(*args) returns, from a thread of its own: a slow answer must not hold up the other downloads."""
+    answer = Future()
+
+    def run():
+        try:
+            answer.set_result(call(*args))
+        except Exception as e:
+            answer.set_exception(e)
+
+    thread = threading.Thread(target=run, daemon=True)  # daemon: a stop does not wait for it
+    thread.start()
+    thread.join(0.05)  # most answers are there at once
+    while not answer.done():
+        yield False
+    return answer.result()
+
+
 def _open_handle(model, fleet_dir, handles):
-    """The open handle for this model, adding its torrent when none is held, and whether this call added it."""
-    h = handles.get(model.infohash)
-    if h is not None:
-        return h, False
-    atp = _torrent_params(model)
-    atp.save_path = str(store.torrent_dir(fleet_dir, model.infohash))
-    atp.flags |= lt.torrent_flags.default_dont_download
-    h = hash_trees.add(atp)
-    handles[model.infohash] = h
-    return h, True
+    """The open handle for this model, adding its torrent when none is held, and whether this call added it. Torrents
+    whose hashes must come from peers take turns: learning those of several at once takes several times the memory."""
+    held = handles.get(model.infohash)
+    if held is None:
+        atp = yield from _in_background(_torrent_params, model)
+        learns = hash_trees.must_learn(atp)
+    else:
+        learns = not held.complete
+    waited = False
+    while learns and any(other is not held and other.learning() for other in handles.copy().values()):
+        waited = True
+        yield WAITS
+    if held is None:
+        atp.save_path = str(store.torrent_dir(fleet_dir, model.infohash))
+        atp.flags |= lt.torrent_flags.default_dont_download
+        handles[model.infohash] = hash_trees.add(atp)
+    h = handles[model.infohash]
+    if learns:
+        h.take_turn()
+    if held is not None and waited:
+        yield from _in_background(hash_trees.look_for_peers, h)
+    return h, held is None
 
 
 def _wait_for_metadata(model, h, created, handles):
-    """Wait for the file list; a timeout removes the torrent only when this call added it."""
-    if not created and h.status().has_metadata:
-        return
-
-    def _no_metadata():
-        if created:
-            hash_trees.remove(h)
-            handles.pop(model.infohash, None)
-        raise FetchError(f"{model.repo_id}: no peer sent the file list in time")
-
-    _wait_until(lambda: h.status().has_metadata, config.METADATA_TIMEOUT, _no_metadata, sleep=0.2)
+    """Wait for the file list, one look per step; a timeout removes the torrent only when this call added it."""
+    deadline = time.monotonic() + config.METADATA_TIMEOUT
+    while not h.status().has_metadata:
+        if time.monotonic() > deadline:
+            if created:
+                hash_trees.remove(h)
+                handles.pop(model.infohash, None)
+            raise FetchError(f"{model.repo_id}: no peer sent the file list in time")
+        yield False
 
 
 def _refuse_unsafe(model, h, ti, handles):
@@ -142,7 +175,7 @@ def _match_plan_files(model, files, find):
         found = find(file.path)
         if found is None:
             missing = ui.printable(f"{model.repo_id} has no file {file.path}")
-            print(f"[pirateface] smart-seed: {missing} in its torrent; skipped")
+            ui.say(f"[pirateface] smart-seed: {missing} in its torrent; skipped")
             continue
         pairs.append((file, found))
     if not pairs:
@@ -163,13 +196,17 @@ def _prioritise(model, h, ti, pairs):
     return indices, total
 
 
-def _stall_error(model, fleet_dir, h, ti, pairs, cause):
-    """Build the FetchError for a stalled fetch, recording the files already whole and the partials on disk."""
-    # Unprioritize the rest first: a stalled handle left at priority 4 keeps requesting and buffering
-    # partial pieces in anonymous RAM across plan rotations.
+def _stop_wanting(h, ti):
+    """A handle left at priority 4 keeps requesting and buffering partial pieces in anonymous RAM across plan
+    rotations."""
     with contextlib.suppress(Exception):
         h.prioritize_files([0] * ti.num_files())
         h.prioritize_pieces([0] * ti.num_pieces())
+
+
+def _stall_error(model, fleet_dir, h, ti, pairs, cause):
+    """Build the FetchError for a stalled fetch, recording the files already whole and the partials on disk."""
+    _stop_wanting(h, ti)
     progress = h.file_progress(lt.torrent_handle.piece_granularity)
     sizes = ti.files()
     folder = store.torrent_dir(fleet_dir, model.infohash) / ti.name()
@@ -193,22 +230,23 @@ def _incomplete(cause, folder, states, checking):
     return error
 
 
-def fetch_model(model, files, fleet_dir, handles, started=lambda name, files: None):
+def fetch_model(model, files, fleet_dir, handles, sharing, started=lambda name, files: None):
     """Download the model's selected files into the Smart Seeding directory; the shared session seeds them from
-    there. `handles` maps infohash to the open handle, so several models on one swarm share it. Returns
-    (the torrent's folder name under the Smart Seeding directory, the files placed). Raises FetchError when this
-    cycle cannot get every byte; files already on disk from an earlier attempt are re-checked by
-    libtorrent, not rewritten, and a mid-download failure carries the files that did arrive.
+    there. A generator, so the caller can run several at once: whenever it has to wait it yields whether the download is
+    slow, or WAITS, and it never blocks for long. sharing() is how many run now. `handles` maps infohash to the open handle, so
+    several models on one swarm share it. Returns (the torrent's folder name under the Smart Seeding directory, the
+    files placed). Raises FetchError when this cycle cannot get every byte; files already on disk from an earlier
+    attempt are re-checked by libtorrent, not rewritten, and a mid-download failure carries the files that did arrive.
     started(folder name, files) is called before any of their bytes are written."""
-    h, created = _open_handle(model, fleet_dir, handles)
-    _wait_for_metadata(model, h, created, handles)
+    h, created = yield from _open_handle(model, fleet_dir, handles)
+    yield from _wait_for_metadata(model, h, created, handles)
     ti = h.torrent_file()
     _refuse_unsafe(model, h, ti, handles)
     pairs = _match_plan_files(model, files, lambda path: _file_index(ti, path))
     started(ti.name(), [file for file, _ in pairs])
     indices, total = _prioritise(model, h, ti, pairs)
     try:
-        _wait_download(
+        yield from watch_download(
             h,
             ti,
             indices,
@@ -216,10 +254,14 @@ def fetch_model(model, files, fleet_dir, handles, started=lambda name, files: No
             min_rate_bps=MIN_RATE_BPS,
             min_rate_window=MIN_RATE_WINDOW,
             deadline_seconds=DEADLINE_SECONDS,
+            sharing=sharing,
         )
+    except GeneratorExit:  # the caller stops it here
+        _stop_wanting(h, ti)
+        raise
     except (RuntimeError, TimeoutError) as e:
         # A stall or an error mid-download: whatever is already whole stays on disk and is recorded, so
         # the next attempt re-checks it instead of starting over.
         raise _stall_error(model, fleet_dir, h, ti, pairs, e) from e
-    alerts.flush_to_disk(h)
+    yield from _in_background(alerts.flush_to_disk, h)
     return ti.name(), tuple(file for file, _ in pairs)

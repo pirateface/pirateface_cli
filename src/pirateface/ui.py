@@ -58,17 +58,17 @@ def _print(line):
         tqdm.write(line, file=sys.stderr)
 
 
-def say(line):
-    """A line on stdout from another thread, above a progress bar rather than at the end of it."""
-    tqdm.write(line)
-    sys.stdout.flush()
-
-
 def _emit(line, stream):
     if stream is sys.stderr:
         _print(line)
     else:
         print(line, file=stream)
+
+
+def say(line):
+    """One line on stdout, never in the middle of a progress bar."""
+    tqdm.write(line)
+    sys.stdout.flush()
 
 
 def note(label, text, stream=sys.stderr):

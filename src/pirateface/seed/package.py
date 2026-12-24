@@ -1,15 +1,18 @@
 """Model folder -> links in the seed folder; a .torrent's info, trackers and magnet."""
 
 import contextlib
+import errno
 import os
+import sys
 import urllib.parse
 from pathlib import Path
 
 import libtorrent as lt
 
+from pirateface import ui
 from pirateface._internal.folders import repo_folder
 from pirateface._internal.skip import is_skipped_dir, is_skipped_path
-from pirateface.config import SEEDS
+from pirateface.config import MAX_SUBMIT_FILES, SEEDS
 from pirateface.listing import listing_problems, unsafe_path
 
 HF_HUB = ("models--", "datasets--", "spaces--")
@@ -138,29 +141,59 @@ def clear_links(dest):
             d.rmdir()
 
 
+def _repeat_warning(src_root, chains, sizes):
+    """One line on the folder whose repeats add the most, or None when no folder is packed under two paths.
+    chains: as in stage(). sizes: {included path: bytes}."""
+    packed, once = {}, {}  # {real folder: {a path it is packed under: bytes}}, {real file: bytes}
+    for rel, size in sizes.items():
+        path = Path(rel)
+        once[chains[path.parent][-1], path.name] = size
+        for folder in path.parents:
+            under = packed.setdefault(chains[folder][-1], {})
+            under[folder] = under.get(folder, 0) + size
+    repeats = {real: sum(under.values()) - max(under.values()) for real, under in packed.items() if len(under) > 1}
+    if not repeats:
+        return None
+    real = max(repeats, key=lambda r: (repeats[r], -len(r.parts)))
+    extra = ui.size(sum(sizes.values()) - sum(once.values()))
+    name = real.relative_to(src_root).as_posix()
+    return f"Warning: folder links pack {name} under {len(packed[real])} paths; repeated files add {extra}."
+
+
 def stage(src, dest):
     """Link the model files in src into dest. Returns (included paths, skipped paths)."""
     clear_links(dest)
     src_root = Path(src).resolve()
-    included, skipped, seen = [], [], set()
+    included, skipped = [], []
+    chains = {}  # {folder path: the real folders from src down to it}
+    linked = 0  # paths reached through a link to a folder
     for d, dirs, names in os.walk(src, topdown=True, followlinks=True):
-        # Links are followed (the HF cache is links), but a folder reached twice, as through a link back up
-        # the tree, is listed once: a loop would otherwise pack the model into the torrent many times.
-        real = Path(d).resolve()
-        if real in seen:
+        # Links are followed (the HF cache is links), and a folder with several paths is listed under each. Only a
+        # folder inside itself, as through a link back up the tree, is left out: that loop would never end.
+        here, real = Path(d).relative_to(src), Path(d).resolve()
+        above = chains.get(here.parent, ())
+        is_loop = real in above
+        through_link = real != src_root / here
+        if through_link:
+            # Folders that link to each other have a path for every order they can be visited in.
+            linked += 1 if is_loop else 1 + len(names)  # a loop lists no files
+            if linked > MAX_SUBMIT_FILES:
+                raise LinkError(
+                    f"links to folders add more than {MAX_SUBMIT_FILES} paths to this model, such as "
+                    f"{here.as_posix()}. Remove the folder links the model does not need and rerun"
+                )
+        if is_loop:
+            skipped.append(here.as_posix())
             dirs.clear()
             continue
-        seen.add(real)
+        chains[here] = (*above, real)
         kept = []
         for n in dirs:
             p = Path(d, n)
-            if p.is_symlink() or _is_junction(p):
-                if _allowed_link(p.resolve(), src_root):
-                    kept.append(n)
-                    continue
-                dir_rel = p.relative_to(src).as_posix()
-                if is_skipped_dir(dir_rel):
-                    continue  # a skipped tree: left out, not refused
+            is_link = p.is_symlink() or _is_junction(p)
+            if (is_link or through_link) and is_skipped_dir(p.relative_to(src).as_posix()):
+                continue  # a skipped tree: left out, not refused
+            if is_link and not _allowed_link(p.resolve(), src_root):
                 raise LinkError(f"{p} links outside the model folder: {p.resolve()}")
             kept.append(n)
         dirs[:] = kept
@@ -177,10 +210,22 @@ def stage(src, dest):
     problems = unportable(included)
     if problems:
         raise LinkError("rename or remove these files first:\n    " + "\n    ".join(problems[:20]))
-    if Path(src).resolve() != Path(dest).resolve():
+    in_place = Path(src).resolve() == Path(dest).resolve()
+    sizes = {}
+    for rel in included:
         # src is dest: the files are already where the torrent is built from; linking would be self-links.
-        for rel in included:
+        if not in_place:
             link(Path(src, rel).absolute(), dest / rel)
+        try:
+            sizes[rel] = Path(dest, rel).stat().st_size
+        except OSError as e:  # any other error comes up again when the file is hashed
+            if e.errno == errno.ELOOP:
+                raise LinkError(
+                    f"{rel} goes through more links than this system can follow. "
+                    "Remove some of the links on that path and rerun"
+                ) from None
+    if linked and (warning := _repeat_warning(src_root, chains, sizes)):
+        print(warning, file=sys.stderr)
     return included, sorted(skipped)
 
 

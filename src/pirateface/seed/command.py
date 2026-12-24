@@ -442,8 +442,11 @@ def run(args):
             )
         else:
             raise SeedError(
-                "give a repo (author/model), --hf-cache, --from-cache, --update-trackers, --update-per-file, "
-                "--upgrade or --dual-seed"
+                "pf seed needs a disk budget or a model\n"
+                "  pf seed --budget 100G   pledge disk space: download and seed the files that need it most\n"
+                "  pf seed --build         no disk to spare: only build missing torrents (needs your Pirate Face key)\n"
+                "  pf seed author/model    seed one model\n"
+                "Other modes: pf seed --help"
             )
     except user.RateLimited as e:
         print(f"error: {e}", file=sys.stderr)

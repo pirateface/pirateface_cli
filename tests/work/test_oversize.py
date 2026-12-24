@@ -1,9 +1,10 @@
 """A file list that cannot be uploaded is given back before any file is read.
 
-The .torrent length is a lower bound from the file list alone: files of the same size share one piece layer.
-A list whose bound is already over the limit is refused. The submission body is estimated from the same
-list: the .torrent in base64, the manifest JSON, and the small lease/proof fields. A list at or under the
-limits must still be hashed, because the real torrent can be larger when same-sized files differ.
+The .torrent length comes from the file list alone: exact when every multi-piece file has a known sha256,
+otherwise a lower bound. A list whose estimate is already over the limit is refused. The submission body is
+estimated from the same list: the .torrent in base64, the manifest JSON, and the small lease/proof fields.
+A list at or under the limits must still be hashed, because the real torrent can be larger when same-sized
+files with unknown SHA-256s differ.
 """
 
 import json
@@ -67,6 +68,26 @@ class OversizeBeforeHashTests(unittest.TestCase):
         self.assertGreater(hybrid.encoded_size("org--Wide@aaaaaaaaaaaa", files, TRACKERS), MAX_UPLOAD_BYTES)
         with patch("pirateface.work.build.source.open_file") as open_file, self.assertRaises(WorkError) as error:
             build.build(_job(files), "key", TRACKERS)
+        self.assertIn(TORRENT_OVERSIZE_MESSAGE, str(error.exception))
+        open_file.assert_not_called()
+
+    def test_same_size_files_with_known_sha256_are_refused_before_download(self):
+        # The old estimate collapsed these files into one piece layer and let the list through.
+        size = (1 << 18) + 1000
+        unknown = [{"path": "a.gguf", "size": size}, {"path": "b.gguf", "size": size}]
+        files = [
+            {"path": "a.gguf", "size": size, "sha256": "a" * 64},
+            {"path": "b.gguf", "size": size, "sha256": "b" * 64},
+        ]
+        old_size = hybrid.encoded_size("org--Wide@aaaaaaaaaaaa", unknown, TRACKERS)
+        new_size = hybrid.encoded_size("org--Wide@aaaaaaaaaaaa", files, TRACKERS)
+        self.assertGreater(new_size, old_size)
+        with (
+            patch("pirateface.seed.user.MAX_UPLOAD_BYTES", old_size),
+            patch("pirateface.work.build.source.open_file") as open_file,
+            self.assertRaises(WorkError) as error,
+        ):
+            build.build(_job(files), "key", TRACKERS, lease=self._lease())
         self.assertIn(TORRENT_OVERSIZE_MESSAGE, str(error.exception))
         open_file.assert_not_called()
 

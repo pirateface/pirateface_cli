@@ -62,23 +62,35 @@ def blocks_per_piece(plen):
 
 
 def encoded_size(name, files, trackers):
-    """A lower bound on the hybrid torrent's length, before any file is hashed.
+    """The hybrid torrent's length, before any file is read.
 
-    Piece hashes are fixed width. Files of the same size share one piece-layer entry, which is what
-    identical files do and what different files of one size do not. The length is exact when every
-    file has its own size, and short when two files share a size. A job is refused only when this
-    bound is already over the upload limit.
-    files: mappings with "path" and "size", in any order.
+    Piece hashes are fixed width. A multi-piece file owns one piece-layer entry, keyed by its pieces
+    root. Files with a known SHA-256 get a distinct placeholder root per digest, so same-sized files of
+    different content count separately while identical content shares one entry. An unknown SHA-256
+    reuses a known root of its size, or one size-based root when none is known, so it never adds an
+    entry. The length is exact when every multi-piece file has a known SHA-256, otherwise a lower bound.
+    A job is refused only when this bound is already over the upload limit.
+    files: mappings with "path", "size" and optionally "sha256" (a string, or null/absent), in any order.
     """
     ordered = sorted(files, key=lambda f: torrent_order(f["path"].split("/")))
     total = sum(f["size"] for f in ordered)
     plen = piece_length(total)
     padded = len(ordered) > 1
     tree, listed, layers = {}, [], {}
+    known = {}
+    for item in ordered:
+        size, sha = item["size"], item.get("sha256")
+        if size > plen and isinstance(sha, str) and sha:
+            known.setdefault(size, {}).setdefault(sha, _sized_root(size, sha))
     pad_index = pieces = 0
     for item in ordered:
         size, parts = item["size"], item["path"].split("/")
-        root, layer = _sized_hashes(size, plen)
+        sha = item.get("sha256")
+        if size > plen and not (isinstance(sha, str) and sha) and size in known:
+            root = next(iter(known[size].values()))
+        else:
+            root = _sized_root(size, sha)
+        root, layer = _sized_hashes(size, plen, root)
         pad_index = _file_entries(listed, tree, layers, parts, size, root, layer, plen, pad_index, padded)
         if size:
             pieces += -(-size // plen)  # one v1 hash per piece, including a short last piece
@@ -86,12 +98,18 @@ def encoded_size(name, files, trackers):
     return len(data)
 
 
-def _sized_hashes(size, plen):
-    """A pieces root and piece layer of the width this file will have. The root comes from the size,
-    so files of one size share a layer. The bytes are placeholders: only their length is encoded."""
+def _sized_root(size, sha):
+    """A 32-byte placeholder pieces root: one per distinct known SHA-256, else one per size."""
+    if isinstance(sha, str) and sha:
+        return hashlib.sha256(f"{size}:{sha}".encode()).digest()
+    return size.to_bytes(32, "big")
+
+
+def _sized_hashes(size, plen, root):
+    """A pieces root and piece layer of the width this file will have. The caller's placeholder root
+    keys the piece layer, so identical content shares one entry. Only the length of the layer is encoded."""
     if not size:
         return b"", b""
-    root = size.to_bytes(32, "big")
     if size <= plen:
         return root, b""  # a file of one piece or less stores a root and no piece layer
     return root, b"\x00" * (32 * -(-size // plen))

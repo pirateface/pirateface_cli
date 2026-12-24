@@ -59,6 +59,13 @@ class Folder(unittest.TestCase):
             if path.is_file() and path.relative_to(self.root).parts[0] != ".pad"
         ]
 
+    def listed_with_sha256(self):
+        """The listed files with their real SHA-256, as a lease from the site carries them."""
+        return [
+            {**item, "sha256": hashlib.sha256((self.root / item["path"]).read_bytes()).hexdigest()}
+            for item in self.listed()
+        ]
+
     def test_libtorrent_loads_what_a_folder_builds(self):
         """The only opinion that matters: a peer's client must accept the torrent and see the same files."""
         self.write("UD-Q8_K_XL/part-00001.gguf", 5000)
@@ -107,12 +114,50 @@ class Folder(unittest.TestCase):
         self.assertEqual(hybrid.encoded_size(self.root.name, self.listed(), TRACKERS), len(data))
 
     def test_encoded_size_of_same_sized_different_files_is_short(self):
-        """Different bytes of one size need two piece layers. The bound counts one and stays under."""
+        """Without SHA-256s, different bytes of one size share one placeholder piece layer."""
         size = (1 << 18) + 1000
         self.write("a.gguf", size, byte=b"A")
         self.write("b.gguf", size, byte=b"B")
         data, _v1, _v2 = hybrid.build(self.root, TRACKERS)
         self.assertLess(hybrid.encoded_size(self.root.name, self.listed(), TRACKERS), len(data))
+
+    def test_encoded_size_counts_same_size_different_files_with_sha256(self):
+        """Different SHA-256s of one size get separate piece layers, so the estimate equals the build."""
+        size = (1 << 18) + 1000
+        self.write("a.gguf", size, byte=b"A")
+        self.write("b.gguf", size, byte=b"B")
+        data, _v1, _v2 = hybrid.build(self.root, TRACKERS)
+        listed = self.listed_with_sha256()
+        self.assertNotEqual(listed[0]["sha256"], listed[1]["sha256"])
+        self.assertGreater(size, hybrid.piece_length(size * 2))
+        self.assertEqual(hybrid.encoded_size(self.root.name, listed, TRACKERS), len(data))
+
+    def test_encoded_size_counts_identical_same_size_files_with_one_sha256(self):
+        """Identical SHA-256s of one size share one piece layer, so the estimate equals the build."""
+        size = (1 << 18) + 1000
+        self.write("a.gguf", size, byte=b"A")
+        self.write("b.gguf", size, byte=b"A")
+        data, _v1, _v2 = hybrid.build(self.root, TRACKERS)
+        listed = self.listed_with_sha256()
+        self.assertEqual(listed[0]["sha256"], listed[1]["sha256"])
+        self.assertEqual(hybrid.encoded_size(self.root.name, listed, TRACKERS), len(data))
+
+    def test_encoded_size_with_null_sha256_never_exceeds_the_build(self):
+        """Unknown SHA-256s stay a lower bound, alone or beside known ones of the same size."""
+        size = (1 << 18) + 1000
+        self.write("a.gguf", size, byte=b"A")
+        self.write("b.gguf", size, byte=b"B")
+        data, _v1, _v2 = hybrid.build(self.root, TRACKERS)
+        listed = self.listed_with_sha256()
+        unknown = [{**item, "sha256": None} for item in listed]
+        self.assertLessEqual(hybrid.encoded_size(self.root.name, unknown, TRACKERS), len(data))
+        mixed = [listed[0], {**listed[1], "sha256": None}]
+        identical = [mixed[0], {**mixed[1], "sha256": mixed[0]["sha256"]}]
+        self.assertLessEqual(hybrid.encoded_size(self.root.name, mixed, TRACKERS), len(data))
+        self.assertEqual(
+            hybrid.encoded_size(self.root.name, mixed, TRACKERS),
+            hybrid.encoded_size(self.root.name, identical, TRACKERS),
+        )
 
     def test_a_file_that_does_not_fill_a_piece_gets_zero_padding(self):
         """BEP 47: every file but the last starts on a piece boundary, or its pieces mangle its neighbour's."""

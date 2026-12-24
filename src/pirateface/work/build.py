@@ -1,17 +1,43 @@
 """Builds one job's hybrid torrent by streaming its files, and checks the result against the job."""
 
+import json
 import threading
 import time
 
 from pirateface import ui
 from pirateface._internal.folders import packing_name
 from pirateface._internal.skip import kept_files
-from pirateface.config import TORRENT_OVERSIZE_MESSAGE
+from pirateface.config import (
+    MAX_SUBMIT_BYTES,
+    MAX_SUBMIT_FILES,
+    SUBMIT_OVERSIZE_MESSAGE,
+    TORRENT_OVERSIZE_MESSAGE,
+)
 from pirateface.seed import hybrid, package, user
 from pirateface.work import checkpoint, source
 from pirateface.work.errors import WorkError, WorkUnreachable
 from pirateface.work.renewal import Lease
 from pirateface.work.resumable_hash import ResumableSHA256
+
+# proofs.answer() uploads sibling hashes to /api/block-proofs in PART_BYTES parts and puts only
+# {"blockProofParts": n} or {"blockProofsError": reason} in the submission, never the hashes.
+# This bound covers either optional field plus its JSON separators.
+_PROOF_FIELDS_ALLOWANCE = 256
+
+
+def _submission_size(job, files, torrent_size):
+    """Estimate the /api/work/complete JSON body from the leased file list, before hashing."""
+    manifest = [{"path": f["path"], "sha256": "0" * 64} for f in files]
+    manifest_bytes = len(json.dumps(manifest).encode())
+    # The fixed JSON around leaseId and the empty torrent, with the same JSON encoding site.request uses.
+    fixed = {
+        "leaseId": job["leaseId"],
+        "torrent": "",
+        "manifest": [],
+    }
+    fields_bytes = len(json.dumps(fixed).encode()) - 2  # [] is replaced by the real manifest JSON
+    base64_bytes = 4 * ((torrent_size + 2) // 3)
+    return base64_bytes + manifest_bytes + fields_bytes + _PROOF_FIELDS_ALLOWANCE
 
 
 def _portable(repo_id, files):
@@ -143,8 +169,15 @@ def build(
     # The encoded length is a lower bound on this list. Refuse before any download only when the
     # torrent is certain not to fit; a list at or under the limit is hashed, and the check after the
     # build still runs.
-    if trackers and user.torrent_oversize(hybrid.encoded_size(packing_name(repo, revision), files, trackers)):
+    torrent_size = hybrid.encoded_size(packing_name(repo, revision), files, trackers) if trackers else None
+    if torrent_size is not None and user.torrent_oversize(torrent_size):
         raise WorkError(f"{repo}: {TORRENT_OVERSIZE_MESSAGE}")
+    if len(files) > MAX_SUBMIT_FILES:
+        raise WorkError(
+            f"{repo}: the lease lists {len(files)} files, over the site's {MAX_SUBMIT_FILES}-file submission limit"
+        )
+    if torrent_size is not None and _submission_size(job, files, torrent_size) > MAX_SUBMIT_BYTES:
+        raise WorkError(f"{repo}: {SUBMIT_OVERSIZE_MESSAGE}")
     plen, have_proofs = hybrid.piece_length(total), blocks is not None
     done, partial = _saved_progress(saved, job, name, plen, have_proofs)
     if threads > 1 and partial:

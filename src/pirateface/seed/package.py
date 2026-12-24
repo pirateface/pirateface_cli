@@ -171,17 +171,18 @@ def stage(src, dest):
         # Links are followed (the HF cache is links), and a folder with several paths is listed under each. Only a
         # folder inside itself, as through a link back up the tree, is left out: that loop would never end.
         here, real = Path(d).relative_to(src), Path(d).resolve()
+        above = chains.get(here.parent, ())
+        is_loop = real in above
         through_link = real != src_root / here
         if through_link:
             # Folders that link to each other have a path for every order they can be visited in.
-            linked += 1 + len(names)
+            linked += 1 if is_loop else 1 + len(names)  # a loop lists no files
             if linked > MAX_SUBMIT_FILES:
                 raise LinkError(
                     f"links to folders add more than {MAX_SUBMIT_FILES} paths to this model, such as "
                     f"{here.as_posix()}. Remove the folder links the model does not need and rerun"
                 )
-        above = chains.get(here.parent, ())
-        if real in above:
+        if is_loop:
             skipped.append(here.as_posix())
             dirs.clear()
             continue

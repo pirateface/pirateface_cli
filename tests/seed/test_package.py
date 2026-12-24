@@ -112,6 +112,16 @@ class LinkedFolderTests(unittest.TestCase):
             with self.assertRaisesRegex(LinkError, "more than 5 paths to this model, such as ./next"):
                 stage(src, Path(tmp, "out"))
 
+    def test_a_loop_does_not_count_the_files_it_leaves_out(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("pirateface.seed.package.MAX_SUBMIT_FILES", 5):
+            src = Path(tmp, "model")
+            src.mkdir()
+            for i in range(9):
+                (src / f"{i}.bin").write_bytes(b"x")
+            without_loop = stage(src, Path(tmp, "out"))[0]
+            (src / "self").symlink_to(".", target_is_directory=True)
+            self.assertEqual(stage(src, Path(tmp, "out")), (without_loop, ["self"]))
+
 
 if __name__ == "__main__":
     unittest.main()

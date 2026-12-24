@@ -9,7 +9,9 @@ Only the pad path rule in Section 5 is narrower. v1.1 allowed two pad path conve
 - `info.name`, file selection, sort order, piece length and hashing are the same as in v1.1.
 - Every v1.2 torrent is also a valid v1.1 torrent with the same infohashes.
 - Existing v1.1 torrents with pads numbered this way are v1.2 torrents. They keep their infohashes and need no re-hash.
+- Torrents with no pads (one file, or every file ends on a piece edge) are v1.2 torrents too and keep their infohashes.
 - Existing v1.1 torrents with bare pads stay valid v1.1 torrents, but they are not v1.2 torrents.
+- The Python example in the v1.1 document numbered pads by the position of the real file. The number differs when a piece-aligned or 0-byte file comes before a padded one, and torrents numbered that way are not v1.2 torrents. pf itself never numbered pads that way.
 
 ## Overview
 

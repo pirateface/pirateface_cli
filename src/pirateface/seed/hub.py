@@ -1,14 +1,18 @@
 """What Hugging Face says about a repo: commit, license and file fingerprints."""
 
 import http.client
+import json
 import os
+import re
 import urllib.parse
 
-from pirateface._internal.http import SAME_HOST_AUTH
-from pirateface._internal.http import request_json as _http_request_json
+from pirateface._internal.http import SAME_HOST_AUTH, open_request
 from pirateface._internal.http import user_agent as _user_agent
 
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
+REVISION_ENTRY_LIMIT = 10_000
+MAX_TREE_PAGES = 1000
+_NEXT_PAGE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
 
 def headers():
@@ -20,33 +24,102 @@ def headers():
 
 
 def _get(url):
-    return _http_request_json(url, 30, headers=headers(), policy=SAME_HOST_AUTH)[1]
+    with open_request(url, 30, headers=headers(), policy=SAME_HOST_AUTH) as r:
+        return r.headers.get("Link"), json.loads(r.read())
 
 
 def hidden(path):
     return any(part.startswith(".") for part in path.split("/"))
 
 
+def _revision_info(repo, revision):
+    rev = urllib.parse.quote(revision or "main", safe="")
+    return _get(f"{HF}/api/models/{repo}/revision/{rev}?blobs=true")[1]
+
+
+def visibility(repo, revision):
+    """(gated, private) from the revision endpoint, without reading the file list."""
+    data = _revision_info(repo, revision)
+    return data.get("gated"), data.get("private")
+
+
+def _list_is_cut(siblings):
+    paths = [s["rfilename"] for s in siblings]
+    directories = set()
+    for path in paths:
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            directories.add("/".join(parts[:i]))
+    return len(paths) + len(directories) >= REVISION_ENTRY_LIMIT
+
+
+def _next_page(link, current_url):
+    if not link:
+        return None
+    match = _NEXT_PAGE.search(link)
+    if match is None:
+        return None
+    url = urllib.parse.urljoin(current_url, match.group(1))
+    target = urllib.parse.urlsplit(url)
+    base = urllib.parse.urlsplit(HF)
+    if (
+        target.scheme != base.scheme
+        or target.hostname != base.hostname
+        or target.port != base.port
+        or target.username
+        or target.password
+    ):
+        raise ValueError("Hugging Face sent a next-page link outside Hugging Face")
+    return url
+
+
+def _tree_listing(repo, sha):
+    url = f"{HF}/api/models/{repo}/tree/{sha}?recursive=true"
+    files = {}
+    for _ in range(MAX_TREE_PAGES):
+        link, items = _get(url)
+        if not isinstance(items, list):
+            raise TypeError("Hugging Face tree listing is not a list")
+        for item in items:
+            if item.get("type") != "file":
+                continue
+            path = item["path"]
+            if hidden(path):
+                continue
+            lfs = item.get("lfs")
+            files[path] = (lfs["oid"], True) if lfs else (item["oid"], False)
+        next_url = _next_page(link, url)
+        if next_url is None:
+            return files
+        url = next_url
+    raise RuntimeError(f"Hugging Face tree listing for {repo} took more than {MAX_TREE_PAGES} pages")
+
+
 def model(repo, revision):
     """(commit, model card data, {path: (fingerprint, is LFS)}, gated, private). Raises if Hugging Face can't say.
     Plain HTTP on purpose: huggingface_hub would answer from Pirate Face for repos only it has.
-    blobs=true lists LFS hashes even for gated repos."""
-    rev = urllib.parse.quote(revision or "main", safe="")
-    data = _get(f"{HF}/api/models/{repo}/revision/{rev}?blobs=true")
-    files = {
-        s["rfilename"]: (s["lfs"]["sha256"], True) if s.get("lfs") else (s.get("blobId"), False)
-        for s in data.get("siblings") or []
-        if not hidden(s["rfilename"])
-    }
+    blobs=true lists LFS hashes even for gated repos. When the siblings list reaches Hugging Face's cut-off,
+    the full list comes from the paginated tree endpoint at the resolved commit."""
+    data = _revision_info(repo, revision)
+    siblings = data.get("siblings") or []
+    if _list_is_cut(siblings):
+        files = _tree_listing(repo, data["sha"])
+    else:
+        files = {
+            s["rfilename"]: (s["lfs"]["sha256"], True) if s.get("lfs") else (s.get("blobId"), False)
+            for s in siblings
+            if not hidden(s["rfilename"])
+        }
     return data["sha"], data.get("cardData") or {}, files, data.get("gated"), data.get("private")
 
 
 def gate_problem(repo, revision):
     """A one-line reason the repo must not be packaged, seeded or submitted: None when the repo reads
     as public, or when it cannot be read at all (the caller's tolerance for an unreadable answer then
-    applies). gated is false/"auto"/"manual", private is a bool: any truthy value counts."""
+    applies). gated is false/"auto"/"manual", private is a bool: any truthy value counts. Only the
+    revision endpoint is read, never the tree listing."""
     try:
-        _, _, _, gated, private = model(repo, revision)
+        gated, private = visibility(repo, revision)
     except Exception:
         return None
     if private:

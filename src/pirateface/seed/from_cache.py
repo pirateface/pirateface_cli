@@ -362,7 +362,7 @@ def seed_from_cache(per_file=True, comfyui=None):
     kept = []
     for candidate in candidates:
         try:
-            _, _, _, gated, private = hub.model(candidate.repo, None)
+            gated, private = hub.visibility(candidate.repo, None)
         except Exception:
             print(f"    Skipped {candidate.repo}: could not read it on Hugging Face")
             continue

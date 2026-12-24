@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pirateface.seed.package import _allowed_link
+from pirateface.seed.package import _allowed_link, stage
 
 
 class AllowedLinkTests(unittest.TestCase):
@@ -77,6 +77,20 @@ class AllowedLinkTests(unittest.TestCase):
         folder.mkdir()
         blob = self.blob(self.cache / "blobs" / "44" / ("4" * 64))
         self.assertFalse(_allowed_link(blob, folder))
+
+
+class LinkedFolderTests(unittest.TestCase):
+    def test_a_folder_is_listed_under_each_path_that_is_not_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "model")
+            (src / "sub").mkdir(parents=True)
+            (src / "r.txt").write_bytes(b"r")
+            (src / "sub" / "f.bin").write_bytes(b"f")
+            for link, target in ((".cache", "sub"), ("again", "sub"), ("sub/loop", "..")):
+                (src / link).symlink_to(target, target_is_directory=True)
+            included, skipped = stage(src, Path(tmp, "out"))
+            self.assertEqual(included, ["again/f.bin", "r.txt", "sub/f.bin"])
+            self.assertEqual(skipped, ["again/loop", "sub/loop"])
 
 
 if __name__ == "__main__":

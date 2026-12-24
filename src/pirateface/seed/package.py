@@ -142,26 +142,24 @@ def stage(src, dest):
     """Link the model files in src into dest. Returns (included paths, skipped paths)."""
     clear_links(dest)
     src_root = Path(src).resolve()
-    included, skipped, seen = [], [], set()
+    included, skipped, chains = [], [], {}
     for d, dirs, names in os.walk(src, topdown=True, followlinks=True):
-        # Links are followed (the HF cache is links), but a folder reached twice, as through a link back up
-        # the tree, is listed once: a loop would otherwise pack the model into the torrent many times.
-        real = Path(d).resolve()
-        if real in seen:
+        # Links are followed (the HF cache is links), and a folder with several paths is listed under each. Only a
+        # folder inside itself, as through a link back up the tree, is left out: that loop would never end.
+        real, above = Path(d).resolve(), chains.get(Path(d).parent, ())
+        if real in above:
+            skipped.append(Path(d).relative_to(src).as_posix())
             dirs.clear()
             continue
-        seen.add(real)
+        chains[Path(d)] = (*above, real)
         kept = []
         for n in dirs:
             p = Path(d, n)
             if p.is_symlink() or _is_junction(p):
-                if _allowed_link(p.resolve(), src_root):
-                    kept.append(n)
-                    continue
-                dir_rel = p.relative_to(src).as_posix()
-                if is_skipped_dir(dir_rel):
+                if is_skipped_dir(p.relative_to(src).as_posix()):
                     continue  # a skipped tree: left out, not refused
-                raise LinkError(f"{p} links outside the model folder: {p.resolve()}")
+                if not _allowed_link(p.resolve(), src_root):
+                    raise LinkError(f"{p} links outside the model folder: {p.resolve()}")
             kept.append(n)
         dirs[:] = kept
         for n in names:

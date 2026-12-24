@@ -1,10 +1,13 @@
 """Tests for the Hugging Face cache links pf seed is willing to read through."""
 
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from pirateface.seed.package import _allowed_link, stage
+from pirateface.seed.package import LinkError, _allowed_link, stage
 
 
 class AllowedLinkTests(unittest.TestCase):
@@ -85,12 +88,29 @@ class LinkedFolderTests(unittest.TestCase):
             src = Path(tmp, "model")
             (src / "sub").mkdir(parents=True)
             (src / "r.txt").write_bytes(b"r")
-            (src / "sub" / "f.bin").write_bytes(b"f")
+            (src / "sub" / "f.bin").write_bytes(bytes(200_000))
             for link, target in ((".cache", "sub"), ("again", "sub"), ("sub/loop", "..")):
                 (src / link).symlink_to(target, target_is_directory=True)
-            included, skipped = stage(src, Path(tmp, "out"))
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                included, skipped = stage(src, Path(tmp, "out"))
             self.assertEqual(included, ["again/f.bin", "r.txt", "sub/f.bin"])
             self.assertEqual(skipped, ["again/loop", "sub/loop"])
+            self.assertEqual(
+                err.getvalue(), "Warning: folder links pack sub under 2 paths; repeated files add 0.2 MB.\n"
+            )
+
+    def test_only_paths_through_folder_links_count_toward_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("pirateface.seed.package.MAX_SUBMIT_FILES", 5):
+            src = Path(tmp, "model")
+            for name in "abc":
+                (src / name).mkdir(parents=True)
+                for i in range(3):
+                    (src / name / f"{i}.bin").write_bytes(b"x")
+            self.assertEqual(len(stage(src, Path(tmp, "out"))[0]), 9)
+            for name, other in ("ab", "bc", "ca"):
+                (src / name / "next").symlink_to(f"../{other}", target_is_directory=True)
+            with self.assertRaisesRegex(LinkError, "more than 5 paths to this model, such as ./next"):
+                stage(src, Path(tmp, "out"))
 
 
 if __name__ == "__main__":

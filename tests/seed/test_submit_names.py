@@ -141,7 +141,8 @@ class Names(unittest.TestCase):
         self.assertIn(NEW, stopped)
         self.assertNotIn("Download them again", stopped)
 
-    def test_another_file_left_in_the_out_folder_stops_before_hashing(self):
+    def test_another_file_left_in_the_out_folder(self):
+        """Found before hashing, except weights of the same size."""
         folder = self.folder(self.commits[OLD])
         staged = f"out/files/org--model@{OLD[:12]}"
         self.folder({"README.md": README}, staged)  # as a torrent client downloads it
@@ -150,6 +151,11 @@ class Names(unittest.TestCase):
         names, stopped = self.submit(folder)
         self.assertEqual(names, [])
         self.assertIn("README.md has other contents\nRemove them, or use another --out folder", stopped)
+        (self.root / staged / "model.bin").unlink(missing_ok=True)  # the link an earlier run left
+        self.folder({"README.md": README, "model.bin": b"x" * 5000}, staged)
+        _, stopped = self.submit(folder)
+        self.assertIn("model.bin has other contents\nRemove them, or use another --out folder", stopped)
+        self.assertNotIn("Download them again", stopped)
 
     def test_hugging_face_out_of_reach_stops_before_hashing(self):
         folder = self.folder(self.commits[OLD], f"hub/models--org--model/snapshots/{OLD}")

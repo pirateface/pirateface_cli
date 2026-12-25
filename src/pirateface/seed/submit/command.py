@@ -129,7 +129,7 @@ def submit_new(
             print("==> Direct listing: skipping the Hugging Face check")
             revision, hf_license = revision or v1, license or "-"
         else:
-            lfs = check_hashes(repo, revision, files, sums)
+            lfs = check_hashes(repo, revision, files, sums, src, save_dir / name)
             hf_license = hub.license_id(answer.get("cardData") or {}, licenses)
             if hf_license == "-" and license:
                 hf_license = license

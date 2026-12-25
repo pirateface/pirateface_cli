@@ -63,6 +63,15 @@ def hashing_threads(flag):
     return flag
 
 
+def leftover_files(src, staged, problems):
+    """The error for real files that were already in staged, where the files of src are linked."""
+    return SeedError(
+        f"{staged} already has files that are not those of {src}:\n    "
+        + "\n    ".join(problems[:20])
+        + "\nRemove them, or use another --out folder"
+    )
+
+
 def build_torrent(src, save_dir, name, trackers, blocks=None, threads=1, key_files=True, files=None):
     """Stage src's files under save_dir/name, hash them and make the torrent. Returns (paths, sha256s, torrent, v1, v2).
     blocks: a proofs.BlockHashes to keep the block hashes in, or None. threads: as for hybrid.build().
@@ -77,11 +86,7 @@ def build_torrent(src, save_dir, name, trackers, blocks=None, threads=1, key_fil
         package.link_existing(src, save_dir / name, paths)
         # Linking keeps a real file that is already there, such as one the torrent client downloaded.
         if problems := package.differences(save_dir / name, files, staged=True):
-            raise SeedError(
-                f"{save_dir / name} already has files that are not those of {src}:\n    "
-                + "\n    ".join(problems[:20])
-                + "\nRemove them, or use another --out folder"
-            )
+            raise leftover_files(src, save_dir / name, problems)
     for p in skipped:
         print(f"    skip  {p}")
     if not paths:

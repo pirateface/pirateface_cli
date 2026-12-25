@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pirateface._internal.folders import folder_repo
 from pirateface._internal.regex import EXTRA, SHARD, WEIGHT
+from pirateface._internal.skip import is_skipped_path
 from pirateface.client import api
 from pirateface.config import API
 from pirateface.seed import command, hub, user
@@ -115,14 +116,21 @@ def plan_cache():
             yield row(PlanStatus.SKIP, "could not reach Pirate Face", size)
         elif answer.license_required:
             yield row(PlanStatus.SKIP, f"on Pirate Face; accept the license terms at {API}/{repo}", size)
-        elif answer.not_listed:
-            yield row(PlanStatus.SUBMIT, "complete, not on Pirate Face yet", size)
-        elif any(
+        elif answer.not_listed or any(
             remote[p][0] not in {f["sha256"] for q in answer.entry.get("quants") or [answer.entry] for f in q["files"]}
             for p in remote
             if WEIGHT.search(p) and not EXTRA.search(p) and (snap / p).exists()
         ):
-            yield row(PlanStatus.SUBMIT, "a quant Pirate Face doesn't list yet", size)
+            absent = sum(not (snap / p).exists() for p in remote if not is_skipped_path(p))
+            if absent:
+                yield row(
+                    PlanStatus.SKIP, f"partial download: {absent} files missing; a submission needs them all", size
+                )
+            else:
+                why = (
+                    "complete, not on Pirate Face yet" if answer.not_listed else "a quant Pirate Face doesn't list yet"
+                )
+                yield row(PlanStatus.SUBMIT, why, size)
         elif answer.entry.get("revision") != rev:
             yield row(PlanStatus.SKIP, "on Pirate Face at another revision", size)
         elif not answer.entry.get("torrent"):

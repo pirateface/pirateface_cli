@@ -13,6 +13,7 @@ from pirateface.client import api
 from pirateface.config import SEEDS
 from pirateface.seed import hub, package, proofs, user
 from pirateface.seed.per_file.command import seed_model
+from pirateface.seed.plan import plan_folder
 from pirateface.seed.submit.helpers import (
     TERMS_VERSION,
     UPGRADE,
@@ -25,10 +26,9 @@ from pirateface.seed.submit.payload import evidence_for, print_dry_run, request_
 from pirateface.seed.submit.request import confirm_and_post, confirm_terms
 from pirateface.seed.submit.validate import (
     check_client_version,
-    check_hugging_face,
+    check_hashes,
     check_web_seed,
     choose_license,
-    find_commit,
 )
 from pirateface.seed.user import SeedError
 
@@ -38,13 +38,12 @@ __all__ = [
     "Answers",
     "build_torrent",
     "check_client_version",
-    "check_hugging_face",
+    "check_hashes",
     "check_web_seed",
     "choose_license",
     "confirm_and_post",
     "confirm_terms",
     "evidence_for",
-    "find_commit",
     "print_dry_run",
     "request_body",
     "start_seeding",
@@ -83,6 +82,7 @@ def submit_new(
     *,
     name=None,
     out=None,
+    out_here=False,
     direct=False,
     license=None,
     web_seed=None,
@@ -94,7 +94,7 @@ def submit_new(
 ):
     """Package src, check it against Hugging Face (unless direct), confirm the terms, start seeding, then submit.
     A dry run stops before the torrent client and the POST, and prints what it would send. key_files: as for
-    build_torrent()."""
+    build_torrent(). out_here: without out, use ./pirateface-NAME instead of the shared seeds folder."""
     check_client_version()
     if not direct:
         # Refuse a gated or private repo before any hashing, client add or POST: the whole flow is a
@@ -102,17 +102,15 @@ def submit_new(
         reason = hub.gate_problem(repo, revision)
         if reason:
             raise SeedError(f"{reason}; refusing to package or submit it")
-    found = None
+    files = paths = None
     if not direct:
-        # A repo@revision pack is named <org>--<repo>@<commit_12> (Model Packing Standard v1.1). The name is hashed
-        # into the torrent, so the commit has to be known first.
-        if not (revision and COMMIT.fullmatch(revision)):
-            revision = found = find_commit(repo, src)
-        name = packing_name(repo, revision)
+        # The name and the files are hashed into the torrent, so the commit has to be known first.
+        answer, name, files = plan_folder(repo, src, revision)
+        revision, paths = answer["sha"], [f["path"] for f in files]
     # The shared-seeds default keeps each author in their own author--model folder (seed/package.py:seeds_folder
     # applies the same name; seed_listed reuses an old <model> folder that already holds the torrent). An
-    # explicit out is used as given. pf submit's default is ./pirateface-NAME.
-    out = out or (Path.cwd() / f"pirateface-{name}" if command == "pf submit" else Path(SEEDS, repo_folder(repo)))
+    # explicit out is used as given.
+    out = out or (Path.cwd() / f"pirateface-{name}" if out_here else Path(SEEDS, repo_folder(repo)))
     save_dir = out / "files"
     answers = Answers(dry_run)
     # The torrent carries this account's seeding tracker. Trackers are outside the info dict,
@@ -120,26 +118,23 @@ def submit_new(
     trackers = _submission_trackers(key)
 
     with proofs.sidecar() as blocks:
-        paths, sums, data, v1, v2 = build_torrent(src, save_dir, name, trackers, blocks, threads, key_files)
+        paths, sums, data, v1, v2 = build_torrent(src, save_dir, name, trackers, blocks, threads, key_files, paths)
         torrent_path = out / f"{name}.torrent"
         write_bytes(torrent_path, data)
 
         licenses = hub.licenses_or_fail()
-        match = None
+        lfs = 0
         if direct:
             # Direct listing: not on Hugging Face. The revision is the torrent's v1 infohash.
             print("==> Direct listing: skipping the Hugging Face check")
             revision, hf_license = revision or v1, license or "-"
         else:
-            match, checked, hf_license = check_hugging_face(repo, revision, license, sums, licenses)
-            if checked.lower() != revision.lower() or (found and not match):
-                raise SeedError(
-                    f"the hashes do not confirm that these files are {repo} at commit {revision}, which the torrent is "
-                    "named after; rerun with --revision <commit>, the full 40-character commit ID they came from"
-                )
-            revision = checked
+            lfs = check_hashes(repo, revision, files, sums)
+            hf_license = hub.license_id(answer.get("cardData") or {}, licenses)
+            if hf_license == "-" and license:
+                hf_license = license
         lic = choose_license(repo, hf_license, sums, licenses, answers)
-        evidence = evidence_for(repo, revision, lic, match, direct, command, answers)
+        evidence = evidence_for(repo, revision, lic, lfs, direct, command)
         body = request_body(repo, revision, lic, evidence, sums, data, v1, v2, save_dir / name / "README.md", web_seed)
 
         if dry_run:
@@ -192,6 +187,7 @@ def submit(args):
         key,
         name=name,
         out=Path(args.out) if args.out else None,
+        out_here=True,
         direct=args.direct,
         license=args.license,
         web_seed=args.web_seed,

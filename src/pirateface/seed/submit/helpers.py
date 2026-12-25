@@ -63,12 +63,17 @@ def hashing_threads(flag):
     return flag
 
 
-def build_torrent(src, save_dir, name, trackers, blocks=None, threads=1, key_files=True):
+def build_torrent(src, save_dir, name, trackers, blocks=None, threads=1, key_files=True, paths=None):
     """Stage src's files under save_dir/name, hash them and make the torrent. Returns (paths, sha256s, torrent, v1, v2).
     blocks: a proofs.BlockHashes to keep the block hashes in, or None. threads: as for hybrid.build().
-    key_files: False to stop before hashing when a file may hold a private key or passwords."""
+    key_files: False to stop before hashing when a file may hold a private key or passwords.
+    paths: the files to pack, as seed/plan.py chose them, or None for a direct listing: whatever src holds."""
     print(f"==> Selecting files in {src}")
-    paths, skipped = package.stage(src, save_dir / name)
+    skipped = []
+    if paths is None:
+        paths, skipped = package.stage(src, save_dir / name)
+    else:
+        package.link_existing(src, save_dir / name, paths)
     for p in skipped:
         print(f"    skip  {p}")
     if not paths:

@@ -74,9 +74,14 @@ def _next_page(link, current_url):
     return url
 
 
+def _file(path, size, blob_id, sha256):
+    """One file of a commit, in the form of a file of a pf work lease. blobId: its git hash, for a file not in LFS."""
+    return {"path": path, "size": size, "sha256": sha256 or None, "blobId": None if sha256 else blob_id}
+
+
 def _tree_listing(repo, sha):
     url = f"{HF}/api/models/{repo}/tree/{sha}?recursive=true"
-    files = {}
+    files = []
     for _ in range(MAX_TREE_PAGES):
         link, items = _get(url)
         if not isinstance(items, list):
@@ -88,7 +93,7 @@ def _tree_listing(repo, sha):
             if hidden(path):
                 continue
             lfs = item.get("lfs")
-            files[path] = (lfs["oid"] if lfs else item["oid"], bool(lfs), item.get("size"))
+            files.append(_file(path, item.get("size"), item["oid"], lfs and lfs["oid"]))
         next_url = _next_page(link, url)
         if next_url is None:
             return files
@@ -97,26 +102,29 @@ def _tree_listing(repo, sha):
 
 
 def _files(repo, data):
-    """{path: (fingerprint, is LFS, size)} of a revision endpoint answer. When its siblings list reaches Hugging
-    Face's cut-off, the full list comes from the paginated tree endpoint at the resolved commit."""
+    """The files (_file()) in a revision endpoint answer. When its siblings list reaches Hugging Face's cut-off,
+    the full list comes from the paginated tree endpoint at the resolved commit."""
     siblings = data.get("siblings") or []
     if _list_is_cut(siblings):
         return _tree_listing(repo, data["sha"])
-    return {
-        s["rfilename"]: (s["lfs"]["sha256"] if s.get("lfs") else s.get("blobId"), bool(s.get("lfs")), s.get("size"))
+    return [
+        _file(s["rfilename"], s.get("size"), s.get("blobId"), (s.get("lfs") or {}).get("sha256"))
         for s in siblings
         if not hidden(s["rfilename"])
-    }
+    ]
 
 
-def recent_revisions(repo):
-    """(commit, {path: (fingerprint, is LFS, size)}) of the current main, then of the commits before it. Raises if
-    Hugging Face can't say. Each is one request, made only when the caller asks for the next one."""
-    data = _revision_info(repo, None)
-    yield data["sha"], _files(repo, data)
+def revisions(repo, revision=None):
+    """(Hugging Face's answer, the files) of revision, or without one of the current main and then of the commits
+    before it. Raises if Hugging Face can't say. Each is one request, made only when the caller asks for the next one."""
+    data = _revision_info(repo, revision)
+    yield data, _files(repo, data)
+    if revision:
+        return
     for commit in _get(f"{HF}/api/models/{repo}/commits/main")[1][:RECENT_COMMITS]:
         if commit["id"] != data["sha"]:
-            yield commit["id"], _files(repo, _revision_info(repo, commit["id"]))
+            older = _revision_info(repo, commit["id"])
+            yield older, _files(repo, older)
 
 
 def model(repo, revision):
@@ -124,7 +132,7 @@ def model(repo, revision):
     Plain HTTP on purpose: huggingface_hub would answer from Pirate Face for repos only it has.
     blobs=true lists LFS hashes even for gated repos."""
     data = _revision_info(repo, revision)
-    files = {path: (fingerprint, is_lfs) for path, (fingerprint, is_lfs, _) in _files(repo, data).items()}
+    files = {f["path"]: (f["sha256"] or f["blobId"], bool(f["sha256"])) for f in _files(repo, data)}
     return data["sha"], data.get("cardData") or {}, files, data.get("gated"), data.get("private")
 
 
@@ -134,9 +142,12 @@ def gate_problem(repo, revision):
     applies). gated is false/"auto"/"manual", private is a bool: any truthy value counts. Only the
     revision endpoint is read, never the tree listing."""
     try:
-        gated, private = visibility(repo, revision)
+        data = _revision_info(repo, revision)
     except Exception:
         return None
+    gated, private = data.get("gated"), data.get("private")
+    if (named := data.get("id") or repo) != repo:  # Hugging Face redirects an old name, or one in another case
+        return f"{repo} is named {named} on Hugging Face"
     if private:
         return f"{repo} is private on Hugging Face"
     if gated:

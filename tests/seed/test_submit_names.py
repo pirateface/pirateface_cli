@@ -1,4 +1,4 @@
-"""The name pf submit and pf seed give a torrent: always the Hugging Face commit, which is known before any hashing."""
+"""What pf submit and pf seed pack of a Hugging Face repo: the files of one commit, under its name, and nothing else."""
 
 import contextlib
 import hashlib
@@ -32,11 +32,11 @@ class Names(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.commits = {
-            NEW: {"model.bin": WEIGHTS + b"new", "README.md": README},
+            NEW: {"model.bin": WEIGHTS + b"new", "README.md": README, "config.json": b"{}"},
             OLD: {"model.bin": WEIGHTS, "README.md": README, "config.json": b"{}"},
             OLDEST: {"model.bin": WEIGHTS, "README.md": b"# Model card 1", "config.json": b"{}"},
         }
-        self.asked = []
+        self.asked, self.id = [], "org/model"
 
     def get(self, url):
         """Hugging Face's answer to hub._get()."""
@@ -44,8 +44,13 @@ class Names(unittest.TestCase):
         if url.endswith("/commits/main"):
             return None, [{"id": commit} for commit in self.commits]
         name = url.split("/revision/")[1].removesuffix("?blobs=true")
-        commit = NEW if name == "main" else name
-        return None, {"sha": commit, "cardData": {"license": "mit"}, "siblings": listed(self.commits[commit])}
+        commit = NEW if name == "main" else name.lower()
+        return None, {
+            "id": self.id,
+            "sha": commit,
+            "cardData": {"license": "mit"},
+            "siblings": listed(self.commits[commit]),
+        }
 
     def folder(self, files, path="my folder"):
         for name, data in files.items():
@@ -76,51 +81,104 @@ class Names(unittest.TestCase):
         out = ["--out", str(self.root / "out")]
         return self.run_pf("submit", "--dry-run", "--repo", repo, *out, *options, folder)
 
-    def test_the_newest_commit_that_fits_names_the_torrent(self):
+    def test_the_commit_that_fits_names_the_torrent(self):
         for commit in (NEW, OLD, OLDEST):
             with self.subTest(commit=commit):
-                files = self.commits[commit]
-                names, stopped = self.submit(self.folder(files, commit[:3]))
+                names, stopped = self.submit(self.folder(self.commits[commit], commit[:3]))
                 self.assertEqual((names, stopped), ([f"org--model@{commit[:12]}"], ""))
                 self.assertIn(f'"revision": "{commit}"', self.printed)
 
-    def test_part_of_a_commit_fits(self):
-        names, _ = self.submit(self.folder({"model.bin": WEIGHTS}))
-        self.assertEqual(names, [f"org--model@{OLD[:12]}"])
+    def test_a_complete_copy_of_an_older_commit_when_main_added_a_file(self):
+        self.commits[NEW] = self.commits[OLD] | {"added.json": b"{}"}
+        names, stopped = self.submit(self.folder(self.commits[OLD]))
+        self.assertEqual((names, stopped), ([f"org--model@{OLD[:12]}"], ""))
 
-    def test_no_commit_that_fits_stops_before_hashing(self):
-        for name, data in (
-            ("model.bin", b"other size"),
-            ("notes.txt", b"not in the repo"),
-            ("README.md", b"# Model card X"),
+    def test_missing_or_changed_files_stop_before_hashing_and_are_named(self):
+        files = self.commits[OLD]
+        snapshot = f"hub/models--org--model/snapshots/{OLD}"
+        for name, data, problem in (
+            ("config.json", None, "config.json is missing"),
+            ("model.bin", b"short", "model.bin is 5 bytes, not 5000"),
+            ("README.md", b"# Model card X", "README.md has other contents"),
         ):
-            with self.subTest(name=name):
-                names, stopped = self.submit(self.folder(self.commits[OLD] | {name: data}, name))
+            changed = {p: d for p, d in (files | {name: data}).items() if d is not None}
+            for path, options in (("a", []), ("b", ["--revision", OLD]), (snapshot, [])):
+                with self.subTest(problem=problem, path=path):
+                    names, stopped = self.submit(self.folder(changed, f"{name}/{path}"), *options)
+                    self.assertEqual(names, [])
+                    self.assertIn("model.bin is" if path == "a" else problem, stopped)
+
+    def test_several_commits_that_fit(self):
+        """The newest when they pack the same files, else pf asks: here for same-size weights and for a removed file."""
+        self.commits[NEW] = self.commits[OLD] | {".gitattributes": b"*"}
+        names, _ = self.submit(self.folder(self.commits[OLD]))
+        self.assertEqual(names, [f"org--model@{NEW[:12]}"])
+        without_config = {p: d for p, d in self.commits[OLD].items() if p != "config.json"}
+        for newer, differs in (
+            (self.commits[OLD] | {"model.bin": b"x" * 5000}, "model.bin"),
+            (without_config, "config.json"),
+        ):
+            with self.subTest(differs=differs):
+                self.commits[NEW] = newer
+                names, stopped = self.submit(self.folder(self.commits[OLD]))
                 self.assertEqual(names, [])
-                self.assertIn("rerun with --revision <commit>", stopped)
+                self.assertIn(f"{NEW}\n    {OLD}\nThey differ in {differs}. Rerun with --revision", stopped)
 
     def test_hugging_face_out_of_reach_stops_before_hashing(self):
-        with patch.object(self, "get", side_effect=OSError("no route")):
-            names, stopped = self.submit(self.folder(self.commits[NEW]))
-        self.assertEqual(names, [])
-        self.assertIn("could not read org/model from Hugging Face (no route)", stopped)
+        folder = self.folder(self.commits[OLD], f"hub/models--org--model/snapshots/{OLD}")
+        for options in ([], ["--revision", OLD]):
+            with self.subTest(options=options), patch.object(self, "get", side_effect=OSError("no route")):
+                names, stopped = self.submit(folder, *options)
+                self.assertEqual(names, [])
+                self.assertIn("could not read the files of org/model from Hugging Face (no route)", stopped)
 
     def test_a_cache_snapshot_names_its_own_commit(self):
         folder = self.folder(self.commits[OLDEST], f"hub/models--org--model/snapshots/{OLDEST}")
         self.assertEqual(self.submit(folder), ([f"org--model@{OLDEST[:12]}"], ""))
         self.assertFalse([url for url in self.asked if "/commits/" in url])
 
-    def test_hashes_that_do_not_confirm_the_commit_stop_the_submission(self):
-        folder = self.folder(self.commits[OLD] | {"model.bin": WEIGHTS[::-1].replace(b"w", b"x")})
-        names, stopped = self.submit(folder)
+    def test_weights_with_another_hash_stop_the_submission(self):
+        folder = self.folder(self.commits[OLD] | {"model.bin": b"x" * 5000})
+        names, stopped = self.submit(folder, "--revision", OLD.upper())
         self.assertEqual(names, [f"org--model@{OLD[:12]}"])
-        self.assertIn(f"do not confirm that these files are org/model at commit {OLD}", stopped)
+        self.assertIn(f"is not that of org/model at commit {OLD}", stopped)
         self.assertNotIn("Dry run: nothing", self.printed)
 
-    def test_revision_names_the_torrent_without_a_lookup(self):
-        names, _ = self.submit(self.folder(self.commits[OLD]), "--revision", OLD.upper())
-        self.assertEqual(names, [f"org--model@{OLD[:12]}"])
-        self.assertFalse([url for url in self.asked if "/commits/" in url])
+    def test_a_repo_without_lfs_files(self):
+        self.commits = {c: {p: d for p, d in files.items() if p != "model.bin"} for c, files in self.commits.items()}
+        names, stopped = self.submit(self.folder(self.commits[OLDEST]))
+        self.assertEqual((names, stopped), ([f"org--model@{OLDEST[:12]}"], ""))
+        self.assertIn("their git hashes match", self.printed)
+
+    def test_a_renamed_repo_stops_before_hashing(self):
+        self.id = "org/Model"
+        names, stopped = self.submit(self.folder(self.commits[OLD]), "--revision", OLD)
+        self.assertEqual(names, [])
+        self.assertIn("org/model is named org/Model on Hugging Face", stopped)
+
+    def test_only_the_files_of_the_commit_are_packed(self):
+        """Files of the user's own and links to folders change nothing, and a link outside the folder is refused."""
+        clean = self.folder(self.commits[OLD], "clean")
+        messy = Path(
+            self.folder(self.commits[OLD] | {"notes.txt": b"mine", "id_ed25519": b"mine", ".env": b"x"}, "messy")
+        )
+        (messy / "real").mkdir()
+        (messy / "config.json").rename(messy / "real" / "config.json")
+        (messy / "config.json").symlink_to("real/config.json")
+        for link, target in ((".cache", "real"), ("again", "real"), ("loop", "."), ("outside", self.root)):
+            (messy / link).symlink_to(target, target_is_directory=True)
+        hashes = []
+        for folder in (clean, str(messy)):
+            self.assertEqual(self.submit(folder)[1], "")
+            hashes.append([line for line in self.printed.splitlines() if "infohash" in line])
+        self.assertEqual(hashes[0], hashes[1])
+        self.assertIn("ignoring 3 files that the commit does not have, such as id_ed25519", self.printed)
+        (self.root / "secret").write_bytes(b"{}")
+        (messy / "config.json").unlink()
+        (messy / "config.json").symlink_to(self.root / "secret")
+        names, stopped = self.submit(str(messy))
+        self.assertEqual(names, [])
+        self.assertIn("config.json links outside the model folder", stopped)
 
     def test_name_is_only_for_direct_listings(self):
         folder = self.folder(self.commits[OLD], "local")

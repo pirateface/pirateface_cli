@@ -11,6 +11,7 @@ import json
 import sys
 import zlib
 
+from pirateface import ui
 from pirateface.origin import collect, labels, lookup
 
 
@@ -37,7 +38,7 @@ def run(args):
     origins = {}  # sha256 -> [rows]
     if args.index:
         try:
-            loaded = lookup.load_index(args.index)
+            loaded = lookup.load_index(args.index, wanted=set(hashes))
         except (OSError, EOFError, zlib.error, ValueError) as e:
             print(f"error: could not read {args.index} ({e})", file=sys.stderr)
             return 1
@@ -75,7 +76,7 @@ def run(args):
         print(json.dumps(findings, indent=2))
     else:
         for f in findings:
-            print(f"{f['path']}  {f['origin_label']}")
+            print(f"{ui.printable(f['path'])}  {ui.printable(f['origin_label'])}")
     if any(not f["origins"] for f in findings) or errors:
         return 1
     return 0

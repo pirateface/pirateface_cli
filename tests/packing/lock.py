@@ -181,7 +181,7 @@ def run_pf(pf, case, flow, threads, consent):
         else:
             folder = root / "in" / case["repo"].rpartition("/")[2]
             write_files(case["files"], folder)
-            revision = ["--revision", case["revision"]] if case["revision"] else []
+            revision = ["--revision", case["revision"]] if case["revision"] else ["--direct"]
             if flow == "submit":
                 command = [
                     "submit",
@@ -225,7 +225,8 @@ def run_all(pf, cases):
         runs = {
             (case["id"], flow, threads): pool.submit(run_pf, pf, case, flow, threads, consent)
             for case in sorted(cases, key=lambda c: -sum(f["size"] for f in c["files"]))  # the longest first
-            for flow in case["flows"]
+            # Without a commit it is a purely local folder, which only pf submit --direct packs.
+            for flow in (case["flows"] if case["revision"] else ["submit"])
             for threads in THREADS
         }
         return {key: run.result() for key, run in runs.items()}

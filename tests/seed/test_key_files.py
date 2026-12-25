@@ -64,6 +64,7 @@ class KeyFiles(unittest.TestCase):
         with (
             patch.object(submit_command, "check_client_version"),
             patch.object(submit_command.hub, "gate_problem", return_value=None),
+            patch.object(submit_command, "find_commit", return_value="1" * 40),
             patch.object(submit_command.hub, "licenses_or_fail", side_effect=Stop),
             patch.object(submit_command, "SEEDS", self.root / "seeds"),
             patch.object(submit_command.user, "read_key", return_value=None),

@@ -28,6 +28,7 @@ from pirateface.seed.submit.validate import (
     check_hugging_face,
     check_web_seed,
     choose_license,
+    find_commit,
 )
 from pirateface.seed.user import SeedError
 
@@ -43,6 +44,7 @@ __all__ = [
     "confirm_and_post",
     "confirm_terms",
     "evidence_for",
+    "find_commit",
     "print_dry_run",
     "request_body",
     "start_seeding",
@@ -100,14 +102,17 @@ def submit_new(
         reason = hub.gate_problem(repo, revision)
         if reason:
             raise SeedError(f"{reason}; refusing to package or submit it")
-    if name is None:
-        # A repo@revision pack is named <org>--<repo>@<commit_12> (Model Packing Standard v1.1). A purely
-        # local folder pack (no commit) keeps the bare repo basename.
-        name = packing_name(repo, revision) if revision and COMMIT.fullmatch(revision) else repo.split("/")[1]
+    found = None
+    if not direct:
+        # A repo@revision pack is named <org>--<repo>@<commit_12> (Model Packing Standard v1.1). The name is hashed
+        # into the torrent, so the commit has to be known first.
+        if not (revision and COMMIT.fullmatch(revision)):
+            revision = found = find_commit(repo, src)
+        name = packing_name(repo, revision)
     # The shared-seeds default keeps each author in their own author--model folder (seed/package.py:seeds_folder
     # applies the same name; seed_listed reuses an old <model> folder that already holds the torrent). An
-    # explicit out is used as given; pf submit's own ./pirateface-NAME default is one.
-    out = out or Path(SEEDS, repo_folder(repo))
+    # explicit out is used as given. pf submit's default is ./pirateface-NAME.
+    out = out or (Path.cwd() / f"pirateface-{name}" if command == "pf submit" else Path(SEEDS, repo_folder(repo)))
     save_dir = out / "files"
     answers = Answers(dry_run)
     # The torrent carries this account's seeding tracker. Trackers are outside the info dict,
@@ -126,7 +131,13 @@ def submit_new(
             print("==> Direct listing: skipping the Hugging Face check")
             revision, hf_license = revision or v1, license or "-"
         else:
-            match, revision, hf_license = check_hugging_face(repo, revision, license, sums, licenses, answers)
+            match, checked, hf_license = check_hugging_face(repo, revision, license, sums, licenses)
+            if checked.lower() != revision.lower() or (found and not match):
+                raise SeedError(
+                    f"the hashes do not confirm that these files are {repo} at commit {revision}, which the torrent is "
+                    "named after; rerun with --revision <commit>, the full 40-character commit ID they came from"
+                )
+            revision = checked
         lic = choose_license(repo, hf_license, sums, licenses, answers)
         evidence = evidence_for(repo, revision, lic, match, direct, command, answers)
         body = request_body(repo, revision, lic, evidence, sums, data, v1, v2, save_dir / name / "README.md", web_seed)
@@ -152,6 +163,10 @@ def submit(args):
         raise SeedError("--repo must look like author/model")
     if args.revision and not COMMIT.fullmatch(args.revision):
         raise SeedError("--revision must be a full 40-character commit ID")
+    if args.name and not args.direct:
+        raise SeedError(
+            "--name is only for direct listings (--direct): a Hugging Face model's torrent is named after its commit"
+        )
     if args.name and not re.fullmatch(r"[A-Za-z0-9._-]+", args.name):
         raise SeedError("--name may only use letters, numbers, . _ -")
     if args.web_seed:
@@ -162,13 +177,11 @@ def submit(args):
     if not src.is_dir():
         raise SeedError(f"{args.folder} is not a folder")
     src = src.resolve()
-    # A repo@revision pack is named <org>--<repo>@<commit_12>; a purely local folder pack keeps its folder name.
-    name = args.name or (
-        packing_name(args.repo, args.revision) if args.revision and COMMIT.fullmatch(args.revision) else src.name
-    )
-    if package.unportable([name]):
-        raise SeedError(f"{name!r} can't be a folder name on Windows; pass --name")
-    out = Path(args.out) if args.out else Path.cwd() / f"pirateface-{name}"
+    name = None  # submit_new() names a Hugging Face model's torrent after its commit
+    if args.direct:
+        name = args.name or (packing_name(args.repo, args.revision) if args.revision else src.name)
+        if package.unportable([name]):
+            raise SeedError(f"{name!r} can't be a folder name on Windows; pass --name")
     threads = hashing_threads(args.hashing_threads)
     # A dry run needs no key: without one the torrent gets only the public trackers (same infohash).
     key = user.read_key() if args.dry_run else user.load_key()
@@ -178,7 +191,7 @@ def submit(args):
         args.revision,
         key,
         name=name,
-        out=out,
+        out=Path(args.out) if args.out else None,
         direct=args.direct,
         license=args.license,
         web_seed=args.web_seed,

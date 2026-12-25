@@ -138,9 +138,8 @@ def clear_links(dest):
             d.rmdir()
 
 
-def stage(src, dest):
-    """Link the model files in src into dest. Returns (included paths, skipped paths)."""
-    clear_links(dest)
+def model_files(src):
+    """(included paths, skipped paths) of the model files in src: what stage() links."""
     src_root = Path(src).resolve()
     included, skipped, seen = [], [], set()
     for d, dirs, names in os.walk(src, topdown=True, followlinks=True):
@@ -177,11 +176,18 @@ def stage(src, dest):
     problems = unportable(included)
     if problems:
         raise LinkError("rename or remove these files first:\n    " + "\n    ".join(problems[:20]))
+    return included, sorted(skipped)
+
+
+def stage(src, dest):
+    """Link the model files in src into dest. Returns (included paths, skipped paths)."""
+    clear_links(dest)
+    included, skipped = model_files(src)
     if Path(src).resolve() != Path(dest).resolve():
         # src is dest: the files are already where the torrent is built from; linking would be self-links.
         for rel in included:
             link(Path(src, rel).absolute(), dest / rel)
-    return included, sorted(skipped)
+    return included, skipped
 
 
 def link_existing(src, dest, paths):

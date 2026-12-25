@@ -151,7 +151,7 @@ class Hub(unittest.TestCase):
         self.server.tree_pages = list(pages)
         with contextlib.redirect_stdout(out):
             match, revision, license_id = check_hugging_face(
-                REPO, None, None, {"d000/early.safetensors": EARLY_LFS}, LICENSES, mock.Mock()
+                REPO, None, None, {"d000/early.safetensors": EARLY_LFS}, LICENSES
             )
         self.assertEqual((match, revision, license_id), ("1 of the 2", SHA, "-"))
         self.assertIn("not in torrent  d001/late.safetensors", out.getvalue())

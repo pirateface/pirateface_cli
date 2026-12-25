@@ -10,7 +10,7 @@ def register(sub):
     )
     u.add_argument("folder", nargs="?", help="the model's files")
     u.add_argument("--repo", help="Hugging Face id, author/model")
-    u.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
+    u.add_argument("--revision", help="commit the files came from (default: looked up on Hugging Face)")
     u.add_argument(
         "--hashing-threads",
         type=_hashing_threads,
@@ -24,7 +24,7 @@ def register(sub):
         action="store_true",
         help="also pack files whose names suggest private keys or passwords, such as id_ed25519 or .p12",
     )
-    u.add_argument("--name", help="torrent name (default: the folder's name)")
+    u.add_argument("--name", help="direct listings: torrent name (default: the folder's name)")
     u.add_argument("--out", help="where the .torrent and file links go (default: ./pirateface-NAME)")
     u.add_argument("--direct", action="store_true", help="your own model, not on Hugging Face: no Hugging Face check")
     u.add_argument("--license", help="license id from pirateface.co/api/licenses (direct listings, or none on HF)")

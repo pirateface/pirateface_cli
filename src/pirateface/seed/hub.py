@@ -12,6 +12,7 @@ from pirateface._internal.http import user_agent as _user_agent
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 REVISION_ENTRY_LIMIT = 10_000
 MAX_TREE_PAGES = 1000
+RECENT_COMMITS = 20
 _NEXT_PAGE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
 
@@ -87,7 +88,7 @@ def _tree_listing(repo, sha):
             if hidden(path):
                 continue
             lfs = item.get("lfs")
-            files[path] = (lfs["oid"], True) if lfs else (item["oid"], False)
+            files[path] = (lfs["oid"] if lfs else item["oid"], bool(lfs), item.get("size"))
         next_url = _next_page(link, url)
         if next_url is None:
             return files
@@ -95,21 +96,35 @@ def _tree_listing(repo, sha):
     raise RuntimeError(f"Hugging Face tree listing for {repo} took more than {MAX_TREE_PAGES} pages")
 
 
+def _files(repo, data):
+    """{path: (fingerprint, is LFS, size)} of a revision endpoint answer. When its siblings list reaches Hugging
+    Face's cut-off, the full list comes from the paginated tree endpoint at the resolved commit."""
+    siblings = data.get("siblings") or []
+    if _list_is_cut(siblings):
+        return _tree_listing(repo, data["sha"])
+    return {
+        s["rfilename"]: (s["lfs"]["sha256"] if s.get("lfs") else s.get("blobId"), bool(s.get("lfs")), s.get("size"))
+        for s in siblings
+        if not hidden(s["rfilename"])
+    }
+
+
+def recent_revisions(repo):
+    """(commit, {path: (fingerprint, is LFS, size)}) of the current main, then of the commits before it. Raises if
+    Hugging Face can't say. Each is one request, made only when the caller asks for the next one."""
+    data = _revision_info(repo, None)
+    yield data["sha"], _files(repo, data)
+    for commit in _get(f"{HF}/api/models/{repo}/commits/main")[1][:RECENT_COMMITS]:
+        if commit["id"] != data["sha"]:
+            yield commit["id"], _files(repo, _revision_info(repo, commit["id"]))
+
+
 def model(repo, revision):
     """(commit, model card data, {path: (fingerprint, is LFS)}, gated, private). Raises if Hugging Face can't say.
     Plain HTTP on purpose: huggingface_hub would answer from Pirate Face for repos only it has.
-    blobs=true lists LFS hashes even for gated repos. When the siblings list reaches Hugging Face's cut-off,
-    the full list comes from the paginated tree endpoint at the resolved commit."""
+    blobs=true lists LFS hashes even for gated repos."""
     data = _revision_info(repo, revision)
-    siblings = data.get("siblings") or []
-    if _list_is_cut(siblings):
-        files = _tree_listing(repo, data["sha"])
-    else:
-        files = {
-            s["rfilename"]: (s["lfs"]["sha256"], True) if s.get("lfs") else (s.get("blobId"), False)
-            for s in siblings
-            if not hidden(s["rfilename"])
-        }
+    files = {path: (fingerprint, is_lfs) for path, (fingerprint, is_lfs, _) in _files(repo, data).items()}
     return data["sha"], data.get("cardData") or {}, files, data.get("gated"), data.get("private")
 
 

@@ -30,7 +30,7 @@ def register(sub):
         help="the model's files (default: the Hugging Face cache, downloading if needed); for a magnet or infohash, "
         "the folder that holds the torrent's top folder",
     )
-    model.add_argument("--revision", help="commit the files came from (default: Hugging Face's, when the hashes match)")
+    model.add_argument("--revision", help="commit the files came from (default: looked up on Hugging Face)")
     model.add_argument(
         "--include-key-files",
         action="store_true",

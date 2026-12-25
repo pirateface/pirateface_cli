@@ -1,10 +1,12 @@
 import hashlib
 import urllib.parse
+from pathlib import Path
 
+from pirateface._internal.folders import repo_folder
 from pirateface._internal.regex import COMMIT_ANY as COMMIT
 from pirateface.client import api
 from pirateface.config import API
-from pirateface.seed import hub
+from pirateface.seed import hub, package
 from pirateface.seed.submit.helpers import UPGRADE
 from pirateface.seed.user import SeedError
 
@@ -25,7 +27,49 @@ def check_client_version():
         )
 
 
-def check_hugging_face(repo, revision, license, sums, licenses, answers):
+def _fits(src, sizes, files):
+    """True when every file of src (sizes: {path: bytes}) is in files, as hub.recent_revisions() lists them. Small
+    files are read, because only the LFS files are compared after hashing."""
+    for path, size in sizes.items():
+        fingerprint, is_lfs, listed = files.get(path, (None, False, None))
+        if size != listed:
+            return False
+        if not is_lfs and hashlib.sha1(b"blob %d\0" % size + Path(src, path).read_bytes()).hexdigest() != fingerprint:
+            return False
+    return True
+
+
+def find_commit(repo, src):
+    """The commit of repo that the files in src came from: the torrent's name needs it before any hashing. Taken from
+    the folder of a Hugging Face cache snapshot, else the newest commit whose files fit. Stops when there is none."""
+    snapshot = Path(src).resolve()
+    snapshots = (f"models--{repo_folder(repo)}", "snapshots")
+    if snapshot.parts[-3:-1] == snapshots and COMMIT.fullmatch(snapshot.name):
+        return snapshot.name
+    print(f"==> Looking for the commit of huggingface.co/{repo} that these files came from")
+    sizes = {path: Path(src, path).stat().st_size for path in package.model_files(src)[0]}
+    if not sizes:
+        raise SeedError("no files left to package")
+    revisions = hub.recent_revisions(repo)
+    while True:
+        try:
+            commit, files = next(revisions)
+        except StopIteration:
+            raise SeedError(
+                f"no recent commit of {repo} on Hugging Face has all the files in {src} with the same contents; "
+                "rerun with --revision <commit>, the full 40-character commit ID they came from"
+            ) from None
+        except Exception as e:
+            raise SeedError(
+                f"could not read {repo} from Hugging Face ({e}); rerun with --revision <commit>, the full "
+                "40-character commit ID the files came from"
+            ) from e
+        if _fits(src, sizes, files):
+            print(f"    commit {commit}")
+            return commit
+
+
+def check_hugging_face(repo, revision, license, sums, licenses):
     """Compare the hashes with Hugging Face. Returns (match, revision, Hugging Face's license id). match is
     "n of the m" LFS files that are in the torrent and match, when at least one is and none differs, else None."""
     # If every Hugging Face LFS hash matches, it's listed right away instead of going to review.
@@ -49,14 +93,7 @@ def check_hugging_face(repo, revision, license, sums, licenses, answers):
         commit, hf_license = None, "-"
     if hf_license == "-" and license:
         hf_license = license
-    if match:
-        revision = commit
-    elif not revision:
-        print("    Hashes don't match Hugging Face, so it goes to manual review.")
-        revision = answers.ask("    Commit ID your copy came from (40 characters): ", "revision")
-    if revision is not None and not COMMIT.fullmatch(revision):
-        raise SeedError("need the full 40-character commit ID; rerun with --revision")
-    return match, revision, hf_license
+    return match, commit if match else revision, hf_license
 
 
 def choose_license(repo, hf_license, sums, licenses, answers):

@@ -226,12 +226,12 @@ def _layer(tree, size, piece_length):
     def known(start, end):
         return (bits >> (count - end) & ((1 << (end - start)) - 1)).bit_count()
 
-    if count < last + size // 16384:
+    blocks = -(-size // 16384)
+    if count < last + blocks:
         return None
     if known(first, first + pieces) == pieces:
         start = known(0, first) * 32
         return tree[b"hashes"][start : start + pieces * 32]
-    blocks = -(-size // 16384)
     return b"" if known(last, last + blocks) == blocks else None
 
 
@@ -257,7 +257,7 @@ class Watch:
         if step >= STEP or now - self.marked > 1:
             self.mark, self.marked = memory, now
             for handle in handles:
-                if step >= STEP and handle.recent * handle.factor * 2 >= step:
+                if step >= STEP and handle.recent * (handle.factor or 0) * 2 >= step:
                     handle.slow_down()
                 handle.recent = 0
         for handle in handles:

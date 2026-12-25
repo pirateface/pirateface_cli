@@ -61,7 +61,9 @@ class KeyFiles(unittest.TestCase):
 
     def run_past_hashing(self, call):
         """True when call hashed the folder, False when it stopped at the key files. The commit has every file."""
-        listed = [{"path": p} for p in package.stage(self.folder, self.root / "staged")[0]]
+        listed = [
+            {"path": p, "size": None, "blobId": None} for p in package.stage(self.folder, self.root / "staged")[0]
+        ]
         with (
             patch.object(submit_command, "check_client_version"),
             patch.object(submit_command.hub, "gate_problem", return_value=None),

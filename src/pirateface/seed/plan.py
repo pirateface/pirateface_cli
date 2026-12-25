@@ -35,43 +35,43 @@ def plan(repo, commit, listed):
 def plan_folder(repo, src, revision):
     """(Hugging Face's answer about the commit, name, files) for a folder that holds the files of repo at revision.
     Without a revision: the commit of a Hugging Face cache snapshot, else the recent commit that src holds every file
-    of. When src holds several, the newest is taken only if all of them pack the same files. Stops before any hashing."""
+    of. When src holds several: the one with the most files, as src also holds an older commit to which files were
+    added. Among those the newest, only if all of them pack the same files. Stops before any hashing."""
     snapshot = Path(src).resolve()
     if snapshot.parts[-3:-1] == (f"models--{repo_folder(repo)}", "snapshots") and COMMIT_ANY.fullmatch(snapshot.name):
         revision = revision or snapshot.name
     print(f"==> Comparing {src} with the files of huggingface.co/{repo}")
-    revisions, fits, closest = hub.revisions(repo, revision), [], None
-    while True:
-        try:
-            answer, listed = next(revisions)
-        except StopIteration:
-            break
-        except Exception as e:
-            raise SeedError(f"could not read the files of {repo} from Hugging Face ({e}), so nothing was packed") from e
+    fits, problem = [], None  # problem: why the newest commit does not fit
+    for answer, listed in hub.revisions(repo, revision):
         try:
             name, files = plan(repo, answer["sha"], listed)
-            problems = package.differences(src, files)
         except SeedError as e:
-            problems = [str(e)]
-        if problems:
-            closest = closest or (answer["sha"], problems)
+            problem = problem or f"{e}\nThat is at commit {answer['sha']}"
+            continue
+        if found := package.differences(src, files):
+            more = f"\n    and {len(found) - 20} more" if len(found) > 20 else ""
+            problem = problem or (
+                f"{src} does not hold the files of {repo} at commit {answer['sha']}:\n    "
+                + "\n    ".join(found[:20])
+                + f"{more}\nDownload them again, or pass --revision <commit>, the full 40-character commit ID they came from"
+            )
         else:
             fits.append((answer, name, files))
     if not fits:
-        commit, problems = closest
-        more = f"\n    and {len(problems) - 20} more" if len(problems) > 20 else ""
-        raise SeedError(
-            f"{src} does not hold the files of {repo} at commit {commit}:\n    "
-            + "\n    ".join(problems[:20])
-            + more
-            + "\nDownload them again, or pass --revision <commit>, the full 40-character commit ID they came from"
-        )
+        raise SeedError(problem)
+    most = max(len(files) for _, _, files in fits)
+    fits = [fit for fit in fits if len(fit[2]) == most]
     packs = [{(f["path"], f["size"], f["sha256"], f["blobId"]) for f in files} for _, _, files in fits]
     if differ := sorted({path for path, *_ in set.union(*packs) - set.intersection(*packs)}):
         raise SeedError(
             f"{src} fits several commits of {repo}, so pf cannot tell which one it came from:\n    "
             + "\n    ".join(answer["sha"] for answer, _, _ in fits)
             + f"\nThey differ in {', '.join(differ[:5])}. Rerun with --revision <commit>"
+        )
+    if not any(f["sha256"] for f in fits[0][2]):
+        raise SeedError(
+            f"{repo} has no LFS files at commit {fits[0][0]['sha']}. Pirate Face checks a model by the SHA-256 of its LFS "
+            "files, so it does not accept a repo without them"
         )
     packed = {f["path"] for f in fits[0][2]}
     local = (p.relative_to(src).as_posix() for p in Path(src).rglob("*") if p.is_file())

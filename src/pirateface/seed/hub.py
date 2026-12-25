@@ -116,15 +116,22 @@ def _files(repo, data):
 
 def revisions(repo, revision=None):
     """(Hugging Face's answer, the files) of revision, or without one of the current main and then of the commits
-    before it. Raises if Hugging Face can't say. Each is one request, made only when the caller asks for the next one."""
-    data = _revision_info(repo, revision)
-    yield data, _files(repo, data)
-    if revision:
-        return
-    for commit in _get(f"{HF}/api/models/{repo}/commits/main")[1][:RECENT_COMMITS]:
-        if commit["id"] != data["sha"]:
-            older = _revision_info(repo, commit["id"])
-            yield older, _files(repo, older)
+    before it. Stops with a SeedError if Hugging Face can't say. Each is one request."""
+    from pirateface.seed import user
+
+    try:
+        data = _revision_info(repo, revision)
+        yield data, _files(repo, data)
+        if revision:
+            return
+        for commit in _get(f"{HF}/api/models/{repo}/commits/main")[1][:RECENT_COMMITS]:
+            if commit["id"] != data["sha"]:
+                older = _revision_info(repo, commit["id"])
+                yield older, _files(repo, older)
+    except Exception as e:
+        raise user.SeedError(
+            f"could not read the files of {repo} from Hugging Face ({e}), so nothing was packed"
+        ) from e
 
 
 def model(repo, revision):

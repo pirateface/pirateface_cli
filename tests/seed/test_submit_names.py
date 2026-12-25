@@ -109,20 +109,47 @@ class Names(unittest.TestCase):
                     self.assertIn("model.bin is" if path == "a" else problem, stopped)
 
     def test_several_commits_that_fit(self):
-        """The newest when they pack the same files, else pf asks: here for same-size weights and for a removed file."""
+        """The newest when they pack the same files, else pf asks: here for weights of the same size."""
         self.commits[NEW] = self.commits[OLD] | {".gitattributes": b"*"}
         names, _ = self.submit(self.folder(self.commits[OLD]))
         self.assertEqual(names, [f"org--model@{NEW[:12]}"])
-        without_config = {p: d for p, d in self.commits[OLD].items() if p != "config.json"}
-        for newer, differs in (
-            (self.commits[OLD] | {"model.bin": b"x" * 5000}, "model.bin"),
-            (without_config, "config.json"),
+        self.commits[NEW] = self.commits[OLD] | {"model.bin": b"x" * 5000}
+        names, stopped = self.submit(self.folder(self.commits[OLD]))
+        self.assertEqual(names, [])
+        self.assertIn(f"{NEW}\n    {OLD}\nThey differ in model.bin. Rerun with --revision", stopped)
+
+    def test_a_commit_with_fewer_files_does_not_compete(self):
+        """A complete copy also holds every file of a commit that has only some of them, before it or after it."""
+        full = self.commits[OLD]
+        fewer = {p: d for p, d in full.items() if p != "config.json"}
+        renamed = fewer | {"settings.json": b"{}"}
+        for case, commits, fits in (
+            ("main added a file", {NEW: full, OLD: fewer}, NEW),
+            ("main removed a file", {NEW: fewer, OLD: full}, OLD),
+            ("a commit that does not fit lies between", {NEW: fewer, OLD: renamed, OLDEST: full}, OLDEST),
         ):
-            with self.subTest(differs=differs):
-                self.commits[NEW] = newer
-                names, stopped = self.submit(self.folder(self.commits[OLD]))
-                self.assertEqual(names, [])
-                self.assertIn(f"{NEW}\n    {OLD}\nThey differ in {differs}. Rerun with --revision", stopped)
+            with self.subTest(case):
+                self.commits = commits
+                names, stopped = self.submit(self.folder(full))
+                self.assertEqual((names, stopped), ([f"org--model@{fits[:12]}"], ""))
+
+    def test_a_name_that_cannot_be_packed_is_not_blamed_on_the_download(self):
+        self.commits = {NEW: self.commits[OLD] | {"what?.txt": b"x"}}
+        names, stopped = self.submit(self.folder(self.commits[NEW]))
+        self.assertEqual(names, [])
+        self.assertIn("what?.txt", stopped)
+        self.assertIn(NEW, stopped)
+        self.assertNotIn("Download them again", stopped)
+
+    def test_another_file_left_in_the_out_folder_stops_before_hashing(self):
+        folder = self.folder(self.commits[OLD])
+        staged = f"out/files/org--model@{OLD[:12]}"
+        self.folder({"README.md": README}, staged)  # as a torrent client downloads it
+        self.assertEqual(self.submit(folder), ([f"org--model@{OLD[:12]}"], ""))
+        self.folder({"README.md": b"# Model card X"}, staged)
+        names, stopped = self.submit(folder)
+        self.assertEqual(names, [])
+        self.assertIn("README.md has other contents\nRemove them, or use another --out folder", stopped)
 
     def test_hugging_face_out_of_reach_stops_before_hashing(self):
         folder = self.folder(self.commits[OLD], f"hub/models--org--model/snapshots/{OLD}")
@@ -144,11 +171,13 @@ class Names(unittest.TestCase):
         self.assertIn(f"is not that of org/model at commit {OLD}", stopped)
         self.assertNotIn("Dry run: nothing", self.printed)
 
-    def test_a_repo_without_lfs_files(self):
+    def test_a_repo_without_lfs_files_stops_before_hashing(self):
         self.commits = {c: {p: d for p, d in files.items() if p != "model.bin"} for c, files in self.commits.items()}
-        names, stopped = self.submit(self.folder(self.commits[OLDEST]))
-        self.assertEqual((names, stopped), ([f"org--model@{OLDEST[:12]}"], ""))
-        self.assertIn("their git hashes match", self.printed)
+        for options in ([], ["--revision", OLDEST]):
+            with self.subTest(options=options):
+                names, stopped = self.submit(self.folder(self.commits[OLDEST]), *options)
+                self.assertEqual(names, [])
+                self.assertIn(f"org/model has no LFS files at commit {OLDEST}", stopped)
 
     def test_a_renamed_repo_stops_before_hashing(self):
         self.id = "org/Model"

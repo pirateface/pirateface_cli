@@ -171,31 +171,13 @@ def from_folder(root, paths):
     return [(p, lambda p=p: Path(root).joinpath(*p).open("rb")) for p in sorted(paths, key=torrent_order)]
 
 
-def files_under(root):
-    """Relative paths (lists of components) of every file under root, following links.
-
-    A top-level .pad directory is left out. Some clients write BEP 47 pad files there when they download,
-    they are zeros the swarm serves anyway rather than model files, and listing them would put pad bytes
-    in the file list: a folder that has already been seeded would then rebuild to a different infohash,
-    and a pad's own path can duplicate a listed file's.
-    """
-    root = Path(root)
-    paths = [list((d / f).relative_to(root).parts) for d, _, names in root.walk(follow_symlinks=True) for f in names]
-    return [p for p in paths if p[0] != ".pad"]
-
-
-def build(root, trackers, plen=None, sums=None, blocks=None, paths=None, *, threads=1):
+def build(root, trackers, paths, plen=None, sums=None, blocks=None, *, threads=1):
     """Hybrid torrent of the folder root (its name is the torrent's name). Returns (bytes, v1 hex, v2 hex).
-    sums: a dict to fill with each file's SHA-256, read in the same pass. blocks: as for build_from().
-    paths: the files to pack, relative POSIX paths as strings (or lists of components), or None to walk the
-    folder itself. The caller's staged list is preferred over a fresh walk: the folder may hold files the
-    stage step refused, which must never be hashed or published into the torrent. threads: as for
-    build_from()."""
+    paths: the files to pack, relative POSIX paths. The folder is never walked for them: it may hold files the
+    stage step refused, which must never be hashed or published into the torrent.
+    sums: a dict to fill with each file's SHA-256, read in the same pass. blocks, threads: as for build_from()."""
     root = Path(root)
-    if paths is None:
-        paths = files_under(root)
-    if paths and isinstance(paths[0], str):
-        paths = [p.split("/") for p in paths]
+    paths = [p.split("/") for p in paths]
     if not paths:
         raise ValueError("no files to put in the torrent")
     if plen is None:

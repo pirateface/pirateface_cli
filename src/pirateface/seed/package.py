@@ -185,16 +185,17 @@ def stage(src, dest):
     return included, sorted(skipped)
 
 
-def differences(src, files):
+def differences(src, files, staged=False):
     """Why the folder src does not hold these files of a commit (as hub.revisions() lists them), or []. The contents
-    of LFS files are left to the check after hashing. Raises LinkError for a file outside the model folder."""
+    of LFS files are left to the check after hashing. Raises LinkError for a file outside the model folder.
+    staged: src is where the files of the model folder are linked, so its links do lead outside it."""
     problems, root = [], Path(src).resolve()
     for f in files:
         local = Path(src, f["path"])
         if not local.is_file():
             problems.append(f"{f['path']} is missing")
             continue
-        if not _allowed_link(local.resolve(), root):
+        if not staged and not _allowed_link(local.resolve(), root):
             raise LinkError(f"{local} links outside the model folder: {local.resolve()}")
         size = local.stat().st_size
         if f["size"] not in (size, None):

@@ -11,14 +11,10 @@ def evidence_for(repo, revision, lic, lfs, direct, command):
     """lfs: how many LFS files the commit has, all of them checked."""
     if direct:
         return f"Direct listing: submitted directly to Pirate Face (not on Hugging Face). License: {lic}."
-    checked = (
-        f"{lfs} of the {lfs} Hugging Face LFS files at that revision are in this torrent, and their SHA-256 hashes match"
-        if lfs
-        else "It has no LFS files. The files at that revision are in this torrent, and their git hashes match"
-    )
     return (
         f"Source: https://huggingface.co/{repo} at revision {revision}. License per model card: {lic}. "
-        f"{checked} the local copy (checked by {command})."
+        f"{lfs} of the {lfs} Hugging Face LFS files at that revision are in this torrent, "
+        f"and their SHA-256 hashes match the local copy (checked by {command})."
     )
 
 

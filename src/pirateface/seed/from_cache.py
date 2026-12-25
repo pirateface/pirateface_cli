@@ -330,7 +330,7 @@ def _seed(candidate, qbt, trackers, per_file):
         print(f"    {qbt.name}'s recheck was below 100%; removed the torrent and kept it off the cache files.")
         return
     out.mkdir(parents=True, exist_ok=True)
-    write_bytes(out / f"{candidate.name}.torrent", data)
+    write_bytes(out / f"{candidate.name}.torrent", data, mode=0o600)
     total = sum(path.stat().st_size for path in candidate.files.values())
     print(f"    {qbt.name} verified {ui.gb(total)} and is seeding {candidate.repo}.")
     if per_file:

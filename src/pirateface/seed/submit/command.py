@@ -120,7 +120,7 @@ def submit_new(
     with proofs.sidecar() as blocks:
         paths, sums, data, v1, v2 = build_torrent(src, save_dir, name, trackers, blocks, threads, key_files, files)
         torrent_path = out / f"{name}.torrent"
-        write_bytes(torrent_path, data)
+        write_bytes(torrent_path, data, mode=0o600 if key else None)
 
         licenses = hub.licenses_or_fail()
         lfs = 0
@@ -178,8 +178,9 @@ def submit(args):
         if package.unportable([name]):
             raise SeedError(f"{name!r} can't be a folder name on Windows; pass --name")
     threads = hashing_threads(args.hashing_threads)
-    # A dry run needs no key: without one the torrent gets only the public trackers (same infohash).
-    key = user.read_key() if args.dry_run else user.load_key()
+    # A dry run needs no key: without one the torrent gets only the public trackers (same infohash)
+    # and the dry-run .torrent written to disk never embeds the user's private seeding tracker.
+    key = None if args.dry_run else user.load_key()
     submit_new(
         args.repo,
         src,

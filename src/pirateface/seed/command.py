@@ -286,7 +286,7 @@ def seed_listed(repo, src, key, per_file=False, accept_terms=None):
             package.clear_links(save_dir if single else save_dir / name)
             raise
     out.mkdir(parents=True, exist_ok=True)  # link_existing makes it only when there is a file to link
-    write_bytes(torrent_path, data)
+    write_bytes(torrent_path, data, mode=0o600 if key else None)
     rest = "" if have == len(paths) else "; the client downloads the rest"
     print(f"==> {repo} is on Pirate Face. You have {have} of its {len(paths)} files{rest}.")
     if not v2 and not single and 0 < have < len(paths):

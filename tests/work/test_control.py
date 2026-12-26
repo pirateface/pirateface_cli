@@ -17,6 +17,8 @@ from pirateface._internal import key
 from pirateface.seed import user
 from pirateface.work import checkpoint, control, hf_file
 
+NOTICE = "notice  pf work is deprecated; use pf seed --build instead\n"
+
 
 class WorkerStatus(unittest.TestCase):
     def setUp(self):
@@ -36,13 +38,13 @@ class WorkerStatus(unittest.TestCase):
 
     def status(self, *args):
         out, err = self.run_cli("--status", "--json", *args)
-        self.assertEqual(err, "")
+        self.assertEqual(err, NOTICE)
         data = json.loads(out)
         self.assertEqual(data["schema"], 1)
         return data["lanes"]
 
     def test_empty_or_invalid_snapshots_need_no_key_or_network(self):
-        self.assertEqual(self.run_cli("--status"), ("No local workers.\n", ""))
+        self.assertEqual(self.run_cli("--status"), ("No local workers.\n", NOTICE))
         (self.directory / "work-status-broken.json").write_text("{")
         self.assertEqual(self.status(), [])
         (self.directory / "work-status-unreadable.json").mkdir()

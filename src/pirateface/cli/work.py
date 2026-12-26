@@ -7,8 +7,9 @@ from pirateface.cli import arguments
 def register(sub):
     w = sub.add_parser(
         "work",
-        help="build the next queued model, streamed from Hugging Face",
-        description="Leases one queued model from Pirate Face, streams its files from Hugging Face through memory, "
+        help="[deprecated: use pf seed --build] build the next queued model, streamed from Hugging Face",
+        description="Deprecated in favor of pf seed --build (or pf seed --budget SIZE --build with --seed). "
+        "Leases one queued model from Pirate Face, streams its files from Hugging Face through memory, "
         "builds the hybrid torrent and submits it. No model bytes are written to disk; a private checkpoint "
         "stores hashes and progress so an interrupted run can resume. Loops until stopped (Ctrl-C). "
         "With --seed --budget SIZE the files are also kept in the Smart Seeding directory and seeded.",
@@ -124,7 +125,15 @@ def _run_worker(args):
     return work.run(args)
 
 
+def _deprecation_notice(args):
+    from pirateface import ui
+
+    replacement = "pf seed --budget SIZE --build" if args.seed else "pf seed --build"
+    ui.note("notice", f"pf work is deprecated; use {replacement} instead")
+
+
 def run(args):
+    _deprecation_notice(args)
     if args.drain:
         return _run_drain(args)
     if args.log_json and (args.status or args.allowance):

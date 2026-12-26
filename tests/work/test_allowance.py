@@ -15,6 +15,8 @@ from pirateface._internal import key as key_module
 from pirateface.client.api import endpoints
 from pirateface.work import runner
 
+NOTICE = "notice  pf work is deprecated; use pf seed --build instead\n"
+
 ALLOWED = {
     "canClaim": True,
     "reason": None,
@@ -73,7 +75,7 @@ class Allowance(unittest.TestCase):
     def test_human_summary_when_work_can_be_claimed(self):
         code, out, err, get_json = self.run_cli("--allowance")
         self.assertEqual(code, 0)
-        self.assertEqual(err, "")
+        self.assertEqual(err, NOTICE)
         self.assertIn("can claim", out)
         self.assertIn("yes", out)
         self.assertIn("1 of 3 active, 2 remaining", out)
@@ -87,13 +89,13 @@ class Allowance(unittest.TestCase):
     def test_json_prints_the_site_answer(self):
         code, out, err, _ = self.run_cli("--allowance", "--json")
         self.assertEqual(code, 0)
-        self.assertEqual(err, "")
+        self.assertEqual(err, NOTICE)
         self.assertEqual(json.loads(out), ALLOWED)
 
     def test_human_summary_when_the_lease_limit_is_reached(self):
         code, out, err, _ = self.run_cli("--allowance", answer=LEASE_LIMIT)
         self.assertEqual(code, 0)
-        self.assertEqual(err, "")
+        self.assertEqual(err, NOTICE)
         self.assertIn("no", out)
         self.assertIn("lease_limit", out)
         self.assertIn("3 of 3 active, 0 remaining", out)
@@ -103,7 +105,7 @@ class Allowance(unittest.TestCase):
     def test_human_summary_during_a_strike_cooldown(self):
         code, out, err, _ = self.run_cli("--allowance", answer=STRIKE_COOLDOWN)
         self.assertEqual(code, 0)
-        self.assertEqual(err, "")
+        self.assertEqual(err, NOTICE)
         self.assertIn("strike_cooldown", out)
         self.assertIn("cooldown until", out)
         self.assertIn("2026-12-20T01:00:00.000Z", out)

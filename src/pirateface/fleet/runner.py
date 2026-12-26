@@ -84,7 +84,9 @@ class Session:
         _resume_held(self.fleet_dir, held, self.handles)
 
     def keep_seeding(self, held):
-        """Before each plan is applied: nothing to do, no one else changes this session's torrents."""
+        """Before each plan is applied: a held torrent still waiting for its file list gets its .torrent. No one else
+        changes this session's torrents."""
+        _add_missing_torrents(self.fleet_dir, held, self.handles)
 
     def wait_checked(self, infohashes):
         """Wait until libtorrent has checked the files of these torrents, or cannot."""
@@ -530,30 +532,58 @@ def _resume_held(fleet_dir, held, handles):
             f"[pirateface] smart-seed: looking up {len(repos)} held torrent{'' if len(repos) == 1 else 's'}", flush=True
         )
     for infohash, repo_id in repos.items():
-        try:
-            atp = _torrent_params(
-                SimpleNamespace(infohash=infohash, repo_id=repo_id), torrent_file(fleet_dir, infohash)
-            )
-        except FetchError as e:
-            print(f"[pirateface] smart-seed: {repo_id}: {e}; not re-added")
+        atp = _held_params(fleet_dir, infohash, repo_id)
+        if atp is None:
             continue
-        ti = atp.ti
-        if ti is not None:
-            try:
-                files_in(lt.bdecode(ti.info_section()))
-            except Unsafe as e:
-                print(f"[pirateface] smart-seed: {repo_id}: {e}; not re-added")
-                continue
-        elif unfinished := [entry for entry in held.entries if entry.infohash == infohash and entry.full_bytes]:
+        if atp.ti is None and (
+            unfinished := [entry for entry in held.entries if entry.infohash == infohash and entry.full_bytes]
+        ):
             size = ui.gb(sum(disk_bytes(fleet_dir, entry) for entry in unfinished))
             print(
                 f"[pirateface] smart-seed: {ui.printable(repo_id)}: its .torrent is not available, so its unfinished "
                 f"download keeps {size} of the budget, in {torrent_dir(fleet_dir, infohash)}"
             )
-        atp.save_path = str(torrent_dir(fleet_dir, infohash))
-        atp.flags |= lt.torrent_flags.default_dont_download
-        h = hash_trees.add(atp)
-        handles[infohash] = h
+        handles[infohash] = hash_trees.add(atp)
+
+
+def _held_params(fleet_dir, infohash, repo_id):
+    """Add-torrent params for a held torrent, with its .torrent when this folder or the site has one, else from its
+    magnet; None when it must not be added."""
+    try:
+        atp = _torrent_params(SimpleNamespace(infohash=infohash, repo_id=repo_id), torrent_file(fleet_dir, infohash))
+    except FetchError as e:
+        print(f"[pirateface] smart-seed: {repo_id}: {e}; not re-added")
+        return None
+    if atp.ti is not None:
+        try:
+            files_in(lt.bdecode(atp.ti.info_section()))
+        except Unsafe as e:
+            print(f"[pirateface] smart-seed: {repo_id}: {e}; not re-added")
+            return None
+    atp.save_path = str(torrent_dir(fleet_dir, infohash))
+    atp.flags |= lt.torrent_flags.default_dont_download
+    return atp
+
+
+def _add_missing_torrents(fleet_dir, held, handles):
+    """A held torrent that _resume_held could only add from its magnet (the site could not be reached at startup) and
+    that no peer has sent the file list of yet seeds nothing: its files are not even checked. Ask the site for its
+    .torrent again, and add it with that, so its files are checked and seed."""
+    repos = {entry.infohash: entry.repo_id for entry in held.entries}
+    for infohash, handle in list(handles.items()):
+        if infohash not in repos or not _without_metadata(handle):
+            continue
+        atp = _held_params(fleet_dir, infohash, repos[infohash])
+        if atp is not None and atp.ti is not None:
+            hash_trees.add_metadata(handle, atp)
+            print(f"[pirateface] smart-seed: {ui.printable(repos[infohash])}: got its .torrent, checking its files")
+
+
+def _without_metadata(handle):
+    """Whether a torrent still waits for its file list; False for a handle mid-removal."""
+    with contextlib.suppress(Exception):
+        return not handle.status().has_metadata
+    return False
 
 
 def _file_indexes(ti):

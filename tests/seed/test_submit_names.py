@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -134,8 +135,10 @@ class Names(unittest.TestCase):
                 self.assertEqual((names, stopped), ([f"org--model@{fits[:12]}"], ""))
 
     def test_a_name_that_cannot_be_packed_is_not_blamed_on_the_download(self):
-        self.commits = {NEW: self.commits[OLD] | {"what?.txt": b"x"}}
-        names, stopped = self.submit(self.folder(self.commits[NEW]))
+        storable = self.commits[OLD]
+        self.commits = {NEW: storable | {"what?.txt": b"x"}}
+        # Windows cannot store the file, so no folder there holds it.
+        names, stopped = self.submit(self.folder(storable if os.name == "nt" else self.commits[NEW]))
         self.assertEqual(names, [])
         self.assertIn("what?.txt", stopped)
         self.assertIn(NEW, stopped)
@@ -199,7 +202,7 @@ class Names(unittest.TestCase):
         )
         (messy / "real").mkdir()
         (messy / "config.json").rename(messy / "real" / "config.json")
-        (messy / "config.json").symlink_to("real/config.json")
+        (messy / "config.json").symlink_to(Path("real", "config.json"))  # Windows does not follow "real/config.json"
         for link, target in ((".cache", "real"), ("again", "real"), ("loop", "."), ("outside", self.root)):
             (messy / link).symlink_to(target, target_is_directory=True)
         hashes = []

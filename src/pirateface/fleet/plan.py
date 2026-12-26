@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from pirateface.client.api import request
 from pirateface.config import API
+from pirateface.seed.user import read_key
 
 
 class Unavailable(Exception):
@@ -94,16 +95,24 @@ def _plan_json(budget_bytes, holding, node_id=None, name=None):
 def fetch(budget_bytes, holding, node_id=None, name=None):
     """The plan for budget_bytes, asking POST /api/smart-seed/plan with the held file roots in the JSON
     body, and carrying this node's identity (node_id, and the optional --name label) so the site can
-    account per node once it keys Smart Seeding by (account, node_id) (#426). Raises Unavailable with the
+    account per node once it keys Smart Seeding by (account, node_id) (#426). A saved account key is sent as
+    a Bearer token; an unreadable key file is not an outage of the plan. Raises Unavailable with the
     message the user needs when there is no usable plan: a 404 (the endpoint is not deployed yet), an
     error status, no answer, or a body this client cannot read."""
     url = f"{API}/api/smart-seed/plan"
+    headers = {"Content-Type": "application/json"}
+    try:
+        key = read_key()
+    except Exception:
+        key = None
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     try:
         with request(
             url,
             30,
             method="POST",
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             data=_plan_json(budget_bytes, holding, node_id, name),
         ) as answer:
             body = json.loads(answer.read())

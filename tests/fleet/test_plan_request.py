@@ -55,7 +55,7 @@ class _Answer:
 
 
 class PlanRequest(unittest.TestCase):
-    def request_plan(self, holding, budget=1_000, response=None):
+    def request_plan(self, holding, budget=1_000, response=None, key=None):
         seen = {}
 
         def fake_request(url, timeout, *, method=None, headers=None, data=None):
@@ -64,7 +64,12 @@ class PlanRequest(unittest.TestCase):
                 raise response
             return _Answer(response if response is not None else json.dumps(PLAN).encode())
 
-        with mock.patch.object(plan, "request", fake_request):
+        def fake_read_key():
+            if isinstance(key, BaseException):
+                raise key
+            return key
+
+        with mock.patch.object(plan, "request", fake_request), mock.patch.object(plan, "read_key", fake_read_key):
             result = plan.fetch(budget, holding)
         return result, seen
 
@@ -80,6 +85,20 @@ class PlanRequest(unittest.TestCase):
         self.assertEqual(seen["method"], "POST")
         self.assertEqual(seen["headers"], {"Content-Type": "application/json"})
         self.assertEqual(json.loads(seen["data"]), {"budget_bytes": 10_000, "holding": roots})
+
+    def test_a_saved_key_is_sent_as_a_bearer_token(self):
+        _, seen = self.request_plan(["a" * 64], key="saved-key")
+        self.assertEqual(seen["headers"]["Authorization"], "Bearer saved-key")
+        self.assertEqual(seen["headers"]["Content-Type"], "application/json")
+
+    def test_no_saved_key_sends_no_authorization_header(self):
+        _, seen = self.request_plan(["a" * 64])
+        self.assertNotIn("Authorization", seen["headers"])
+
+    def test_an_unreadable_key_file_still_sends_the_request(self):
+        _, seen = self.request_plan(["a" * 64], key=OSError("permission denied"))
+        self.assertNotIn("Authorization", seen["headers"])
+        self.assertEqual(json.loads(seen["data"]), {"budget_bytes": 1_000, "holding": ["a" * 64]})
 
     def test_every_unique_holding_root_is_sent_whole(self):
         roots = [f"{i:064x}" if i % 2 else f"{i:040x}" for i in range(1_000)]

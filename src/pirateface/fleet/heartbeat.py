@@ -1,11 +1,11 @@
-"""The Smart Seeding heartbeat: POST /api/smart-seed/heartbeat while `pf smart-seed` runs, telling the node what it holds. It beats on start, after every plan rotation, and every five minutes. Failures are silent by design:
-the beat informs the node -- it never delays, blocks, or stops seeding."""
+"""The Smart Seeding heartbeat: POST /api/smart-seed/heartbeat while `pf smart-seed` runs, telling the node what it holds. It beats on start, after every plan rotation, and every five minutes. A failed beat never delays, blocks, or stops seeding; a refused beat is logged once to stderr, not repeated every five minutes."""
 
-import contextlib
 import json
 import re
+import sys
 import threading
 import time
+import urllib.error
 
 from pirateface.client.api import request
 from pirateface.config import API
@@ -14,6 +14,8 @@ from pirateface.seed.user import read_key
 HEARTBEAT_SECONDS = 5 * 60  # one beat every five minutes while Smart Seeding runs
 TIMEOUT = 10  # a beat is fire-and-forget: a slow endpoint is skipped, never waited on
 MAX_ACTIVE_INFOHASHES = 500  # the most active Smart Seeding torrents one beat reports
+
+_last_refused_status = None  # the HTTP status of the last refused beat: the same refusal is logged once
 
 _HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEX40_OR_64 = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -133,22 +135,37 @@ def send(budget_bytes, entries, live=None, node_id=None, name=None):
     with zero rates, the same body the startup beat sends. The /seed row is the heartbeat; dropping the
     POST because one handle could not be read removes the node while seeding continues.
     Never raises: an unreachable site, a refused request, or a malformed body is an outage of the beat,
-    not of the node."""
+    not of the node. A server refusal (HTTPError) is logged once to stderr; the same status repeats
+    silently until a beat succeeds or the status changes."""
+    global _last_refused_status
     entries = [entry for entry in entries if not entry.partial]
     try:
         rates, progress, download_bps, pending = live(entries) if live is not None else ({}, {}, 0, [])
     except Exception:
         rates, progress, download_bps, pending = {}, {}, 0, []
-    with contextlib.suppress(Exception):
+    body = b""
+    try:
         headers = {"Content-Type": "application/json"}
         key = read_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
         body = json.dumps(
-            payload(budget_bytes, entries, rates, download_bps, progress, pending, node_id, name)
+            payload(budget_bytes, entries, rates, download_bps, progress, pending, node_id, name),
+            separators=(",", ":"),
         ).encode()
         with request(f"{API}/api/smart-seed/heartbeat", TIMEOUT, method="POST", headers=headers, data=body) as answer:
             answer.read()
+    except urllib.error.HTTPError as error:
+        if _last_refused_status != error.code:
+            _last_refused_status = error.code
+            print(
+                f"[pirateface] smart-seed: heartbeat refused (HTTP {error.code}, {len(body)} bytes)",
+                file=sys.stderr,
+            )
+        return
+    except Exception:  # an unreachable site, a timeout, or a malformed body: the beat stays silent
+        return
+    _last_refused_status = None
 
 
 def start(budget_bytes, held, live=None, node_id=None, name=None):

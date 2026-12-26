@@ -37,7 +37,7 @@ def request_body(repo, revision, lic, evidence, sums, data, v1, v2, readme, web_
         "termsAccepted": True,
     }
     # README.md is the model card. Pirate Face shows it for models that aren't on Hugging Face.
-    if readme.is_file() and readme.stat().st_size <= 200_000:
+    if "README.md" in sums and readme.is_file() and readme.stat().st_size <= 200_000:
         with contextlib.suppress(UnicodeDecodeError):
             body["readme"] = readme.read_bytes().decode("utf-8")  # as is: the site checks it against the manifest
     if web_seed:

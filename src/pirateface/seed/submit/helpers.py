@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from pirateface import ui
 from pirateface._internal.skip import KEY_FILES
@@ -79,20 +80,31 @@ def build_torrent(src, save_dir, name, trackers, blocks=None, threads=1, key_fil
     files: the files to pack, as seed/plan.py chose them, or None for a direct listing: whatever src holds."""
     print(f"==> Selecting files in {src}")
     skipped = []
+    staged = save_dir / name
+    src_real, staged_real = Path(src).resolve(), staged.resolve()
     if files is None:
-        paths, skipped = package.stage(src, save_dir / name)
+        paths, skipped = package.stage(src, staged)
+        if src_real != staged_real:
+            problems = [
+                f"{p} already exists in {staged} and is not the file from {src}"
+                for p in paths
+                if not (staged / p).is_file() or not (staged / p).samefile(Path(src) / p)
+            ]
+            if problems:
+                raise leftover_files(src, staged, problems)
     else:
         paths = [f["path"] for f in files]
-        package.link_existing(src, save_dir / name, paths)
+        package.link_existing(src, staged, paths)
         # Linking keeps a real file that is already there, such as one the torrent client downloaded.
-        if problems := package.differences(save_dir / name, files, staged=True):
-            raise leftover_files(src, save_dir / name, problems)
+        if problems := package.differences(staged, files, staged=True):
+            raise leftover_files(src, staged, problems)
     for p in skipped:
         print(f"    skip  {p}")
     if not paths:
         raise SeedError("no files left to package")
     if not key_files and (found := [p for p in paths if KEY_FILES.search(p)]):
-        package.clear_links(save_dir / name)
+        if not src_real.is_relative_to(staged_real):
+            package.clear_links(staged)
         more = f"\n    and {len(found) - 20} more" if len(found) > 20 else ""
         raise SeedError(
             "these files may hold private keys or passwords, and a torrent is public:\n    "

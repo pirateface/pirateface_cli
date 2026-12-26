@@ -109,6 +109,8 @@ def submit_new(
     # applies the same name; seed_listed reuses an old <model> folder that already holds the torrent). An
     # explicit out is used as given.
     out = out or (Path.cwd() / f"pirateface-{name}" if out_here else Path(SEEDS, repo_folder(repo)))
+    if Path(out).resolve().is_relative_to(Path(src).resolve()):
+        raise SeedError(f"output folder {out} cannot be inside model folder {src}; pass --out outside it")
     save_dir = out / "files"
     answers = Answers(dry_run)
     # The torrent carries this account's seeding tracker. Trackers are outside the info dict,

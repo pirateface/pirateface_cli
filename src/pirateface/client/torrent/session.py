@@ -66,11 +66,19 @@ def _get_session():
             settings["download_rate_limit"] = config.SWARM_DOWNLOAD_RATE
         if config.SWARM_NO_DHT:
             settings["enable_dht"] = False
+            settings["max_pex_peers"] = 0
         staging.stage_dir(CACHE_DIR)
         staging.sweep(CACHE_DIR)
         _session = lt.session(settings)
         alerts.start_pump(_session, debug)
     return _session
+
+
+def apply_torrent_flags(atp):
+    """Apply session-level peer-discovery flags (disable PEX/DHT when PF_NO_DHT is set) before add_torrent."""
+    if config.SWARM_NO_DHT:
+        atp.flags |= lt.torrent_flags.disable_pex | lt.torrent_flags.disable_dht
+    return atp
 
 
 @atexit.register

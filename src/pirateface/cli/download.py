@@ -76,7 +76,7 @@ def register(sub):
     d.add_argument(
         "--no-dht",
         action="store_true",
-        help="no DHT: peers come from the torrent's trackers and web seeds only",
+        help="disable DHT and peer exchange (PEX); trackers and web seeds remain available",
     )
     d.add_argument(
         "--save-torrent",

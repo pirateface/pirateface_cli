@@ -212,7 +212,7 @@ A pointer keeps up to 4 torrents, newest first; publishing keeps what others pub
 | `PF_DEBUG` | `1` = verbose libtorrent alerts and debug output |
 | `PF_NO_UPLOAD` | `1` = cap swarm uploads at 1 byte/s, not zero; cannot be combined with `PF_MAX_UPLOAD_RATE` |
 | `PF_MAX_UPLOAD_RATE` | decimal MB/s cap on swarm uploads, e.g. `5` for 5 MB/s (same range and validation as `--max-upload-rate`; invalid values are rejected at startup) |
-| `PF_NO_DHT` | `1` = no DHT: peers come from trackers and web seeds only. The DHT announces infohashes to the public distributed hash table; LSD is also disabled |
+| `PF_NO_DHT` | `1` = disable DHT and peer exchange (PEX); trackers and web seeds remain available. The DHT announces infohashes to the public distributed hash table; LSD is also disabled |
 | `PF_HASHING_THREADS` | files hashed in parallel while building a torrent (1-256; `--hashing-threads` overrides) |
 | `PF_METADATA_TIMEOUT` | seconds to wait for a torrent's file list (default 30) |
 | `PF_STALL_TIMEOUT` | seconds of no progress before a download gives up (default 60) |

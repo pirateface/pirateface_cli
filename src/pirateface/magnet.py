@@ -19,7 +19,7 @@ from pirateface._internal.atomic import write_bytes
 from pirateface.client import alerts
 from pirateface.client.files import files_in, real_files
 from pirateface.client.torrent.helpers import _wait_until
-from pirateface.client.torrent.session import _get_session
+from pirateface.client.torrent.session import _get_session, apply_torrent_flags
 
 MAGNET_RE = re.compile(r"magnet:\?", re.IGNORECASE)
 INFOHASH_V1_RE = re.compile(r"[0-9a-fA-F]{40}")
@@ -158,7 +158,7 @@ def with_metadata(magnet, save_path):
     atp = lt.parse_magnet_uri(magnet)
     atp.save_path = save_path
     atp.flags |= lt.torrent_flags.default_dont_download  # the refusal waits for metadata before any piece moves
-    h = _get_session().add_torrent(atp)
+    h = _get_session().add_torrent(apply_torrent_flags(atp))
     try:
         _wait_metadata(h)
         yield h

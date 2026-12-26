@@ -16,7 +16,7 @@ import libtorrent as lt
 
 from pirateface._internal.atomic import write_bytes
 from pirateface.client import alerts
-from pirateface.client.torrent.session import _get_session
+from pirateface.client.torrent.session import _get_session, apply_torrent_flags
 from pirateface.client.torrent.state import CACHE_DIR
 from pirateface.magnet import _CHECKING
 
@@ -88,7 +88,7 @@ class Handle:
 
     def open(self, atp):
         atp.download_limit = self.rate or -1
-        self.raw = _get_session().add_torrent(atp)
+        self.raw = _get_session().add_torrent(apply_torrent_flags(atp))
         self.counted = 0  # bytes received that are not payload
         self.recent = self.received = 0  # the same, since the last step in memory and since the last look
         self.changed = self.raised = time.monotonic()

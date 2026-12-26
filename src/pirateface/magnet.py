@@ -158,6 +158,8 @@ def watch_download(
 def with_metadata(magnet, save_path):
     """The magnet added with no piece wanted, once a peer has sent its file list; removed on exit."""
     atp = lt.parse_magnet_uri(magnet)
+    # Clear BEP 53 select-only priorities so default_dont_download holds until files_in() passes.
+    atp.file_priorities = []
     atp.save_path = save_path
     atp.flags |= lt.torrent_flags.default_dont_download  # the refusal waits for metadata before any piece moves
     h = _get_session().add_torrent(apply_torrent_flags(atp))

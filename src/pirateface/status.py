@@ -51,7 +51,10 @@ def _fleet_summary(fleet_dir):
     if not manifest.is_file():
         return {"held_files": 0, "held_bytes": 0}
     try:
-        entries = json.loads(manifest.read_text(encoding="utf-8")).get("entries", [])
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return {"held_files": 0, "held_bytes": 0}
         return {
             "held_files": len(entries),
             "held_bytes": sum(int(e.get("size_bytes", 0)) for e in entries if isinstance(e, dict)),

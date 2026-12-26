@@ -163,10 +163,39 @@ class Names(unittest.TestCase):
     def test_hugging_face_out_of_reach_stops_before_hashing(self):
         folder = self.folder(self.commits[OLD], f"hub/models--org--model/snapshots/{OLD}")
         for options in ([], ["--revision", OLD]):
-            with self.subTest(options=options), patch.object(self, "get", side_effect=OSError("no route")):
+            with (
+                self.subTest(options=options),
+                patch.object(self, "get", side_effect=OSError("no route")),
+                patch.object(hub.time, "sleep"),
+            ):
                 names, stopped = self.submit(folder, *options)
                 self.assertEqual(names, [])
-                self.assertIn("could not read the files of org/model from Hugging Face (no route)", stopped)
+                self.assertIn(
+                    "could not check whether org/model is gated or private on Hugging Face (no route); try again",
+                    stopped,
+                )
+
+    def test_a_gated_private_or_renamed_revision_answer_stops_before_hashing(self):
+        folder = self.folder(self.commits[OLD], "gated")
+        for field, value, expected in (
+            ("gated", "manual", "org/model is gated on Hugging Face"),
+            ("private", True, "org/model is private on Hugging Face"),
+            ("id", "org/Model", "org/model is named org/Model on Hugging Face"),
+        ):
+            original_get = self.get
+
+            def get(url, field=field, value=value, original_get=original_get):
+                link, data = original_get(url)
+                return link, {**data, field: value}
+
+            with (
+                self.subTest(field=field),
+                patch.object(submit_command.hub, "gate_problem", return_value=None),
+                patch.object(self, "get", side_effect=get),
+            ):
+                names, stopped = self.submit(folder, "--revision", OLD)
+            self.assertEqual(names, [])
+            self.assertIn(f"{expected}; refusing to package or submit it", stopped)
 
     def test_a_cache_snapshot_names_its_own_commit(self):
         folder = self.folder(self.commits[OLDEST], f"hub/models--org--model/snapshots/{OLDEST}")

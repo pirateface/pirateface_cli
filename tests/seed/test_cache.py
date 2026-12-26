@@ -1,12 +1,16 @@
-"""plan_cache judges a real (non-symlink) snapshot file by its bytes, not only its name."""
+"""plan_cache judges a real (non-symlink) snapshot file by its bytes, not only its name.
+Also checks that a failed --hf-cache run exits non-zero after printing its summary."""
 
+import contextlib
 import hashlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from pirateface.seed.cache import plan_cache
+from pirateface.seed.cache import Plan, PlanStatus, plan_cache, seed_cache
+from pirateface.seed.user import SeedError
 
 
 def _blob_id(data):
@@ -50,3 +54,35 @@ class PlanCache(unittest.TestCase):
             # Hugging Face still names the original bytes' blob id.
             row = self._plan(directory, _blob_id(data))[0]
             self.assertIn("differ from Hugging Face", row.why)
+
+
+class SeedCacheExit(unittest.TestCase):
+    def plan(self, repo="org/model"):
+        return Plan(PlanStatus.SUBMIT, repo, "a" * 40, Path("/nonexistent"), "1 MB", "complete")
+
+    def test_a_failed_model_raises_after_printing_the_summary(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch("pirateface.seed.cache.plan_cache", return_value=[self.plan()]),
+            mock.patch("pirateface.seed.cache.user.load_key", return_value=None),
+            mock.patch("pirateface.seed.cache.user.YES", True),
+            mock.patch("pirateface.seed.cache.submit_new", side_effect=RuntimeError("boom")),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SeedError) as caught,
+        ):
+            seed_cache()
+        self.assertIn("Not done (see the error above each one): org/model", out.getvalue())
+        self.assertIn("org/model", str(caught.exception))
+
+    def test_a_successful_model_does_not_raise(self):
+        out = io.StringIO()
+        with (
+            mock.patch("pirateface.seed.cache.plan_cache", return_value=[self.plan()]),
+            mock.patch("pirateface.seed.cache.user.load_key", return_value=None),
+            mock.patch("pirateface.seed.cache.user.YES", True),
+            mock.patch("pirateface.seed.cache.submit_new"),
+            contextlib.redirect_stdout(out),
+        ):
+            seed_cache()
+        self.assertIn("submit  org/model", out.getvalue())

@@ -4,15 +4,19 @@ import http.client
 import json
 import os
 import re
+import time
+import urllib.error
 import urllib.parse
 
-from pirateface._internal.http import SAME_HOST_AUTH, open_request
+from pirateface._internal.http import SAME_HOST_AUTH, open_request, retryable_status
 from pirateface._internal.http import user_agent as _user_agent
 
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 REVISION_ENTRY_LIMIT = 10_000
 MAX_TREE_PAGES = 1000
 RECENT_COMMITS = 20
+GATE_CHECK_ATTEMPTS = 3
+GATE_CHECK_DELAY = 0.5
 _NEXT_PAGE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
 
@@ -143,23 +147,49 @@ def model(repo, revision):
     return data["sha"], data.get("cardData") or {}, files, data.get("gated"), data.get("private")
 
 
-def gate_problem(repo, revision):
-    """A one-line reason the repo must not be packaged, seeded or submitted: None when the repo reads
-    as public, or when it cannot be read at all (the caller's tolerance for an unreadable answer then
-    applies). gated is false/"auto"/"manual", private is a bool: any truthy value counts. Only the
-    revision endpoint is read, never the tree listing."""
-    try:
-        data = _revision_info(repo, revision)
-    except Exception:
-        return None
-    gated, private = data.get("gated"), data.get("private")
-    if (named := data.get("id") or repo) != repo:  # Hugging Face redirects an old name, or one in another case
+def gate_problem_in_answer(repo, answer):
+    """A one-line reason the repo must not be packaged, seeded or submitted, from a revision endpoint
+    answer: None when the answer says public. gated is false/"auto"/"manual", private is a bool: any
+    truthy value counts. The answer must name the same repo: Hugging Face redirects an old name, or one
+    in another case."""
+    if not isinstance(answer, dict):
+        return f"could not check whether {repo} is gated or private on Hugging Face (unexpected answer); try again"
+    gated, private = answer.get("gated"), answer.get("private")
+    if (named := answer.get("id") or repo) != repo:
         return f"{repo} is named {named} on Hugging Face"
     if private:
         return f"{repo} is private on Hugging Face"
     if gated:
         return f"{repo} is gated on Hugging Face"
     return None
+
+
+def _gate_failure_is_transient(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return retryable_status(error.code)
+    return True
+
+
+def _gate_revision(repo, revision):
+    """The revision endpoint answer for gate_problem(), retrying transient failures briefly."""
+    for attempt in range(1, GATE_CHECK_ATTEMPTS + 1):
+        try:
+            return _revision_info(repo, revision)
+        except Exception as error:
+            if attempt == GATE_CHECK_ATTEMPTS or not _gate_failure_is_transient(error):
+                raise
+            time.sleep(GATE_CHECK_DELAY * attempt)
+
+
+def gate_problem(repo, revision):
+    """A one-line reason the repo must not be packaged, seeded or submitted: None only when Hugging Face
+    says the repo is public. A failed check returns a refusal reason instead of passing silently, so
+    callers fail closed. Only the revision endpoint is read, never the tree listing."""
+    try:
+        answer = _gate_revision(repo, revision)
+    except Exception as error:
+        return f"could not check whether {repo} is gated or private on Hugging Face ({error}); try again"
+    return gate_problem_in_answer(repo, answer)
 
 
 def license_problem(licenses):

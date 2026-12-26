@@ -194,3 +194,52 @@ class Hub(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside Hugging Face"):
             hub.model(REPO, "main")
         self.assertEqual(len([path for path, _auth in self.server.seen if "/tree/" in path]), 1)
+
+    def test_a_failed_gate_check_refuses_instead_of_passing(self):
+        with (
+            mock.patch.object(hub, "_revision_info", side_effect=OSError("no route")) as fetch,
+            mock.patch.object(hub.time, "sleep") as sleep,
+        ):
+            reason = hub.gate_problem(REPO, "main")
+        self.assertEqual(
+            reason, f"could not check whether {REPO} is gated or private on Hugging Face (no route); try again"
+        )
+        self.assertEqual(fetch.call_count, hub.GATE_CHECK_ATTEMPTS)
+        self.assertEqual(sleep.call_count, hub.GATE_CHECK_ATTEMPTS - 1)
+
+    def test_a_transient_gate_failure_is_retried_then_answers(self):
+        error = urllib.error.HTTPError(f"{self.address}/api/models/{REPO}/revision/main", 503, "unavailable", {}, None)
+        answer = {"id": REPO, "gated": "manual", "private": False}
+        with (
+            mock.patch.object(hub, "_revision_info", side_effect=[error, answer]) as fetch,
+            mock.patch.object(hub.time, "sleep") as sleep,
+        ):
+            reason = hub.gate_problem(REPO, "main")
+        self.assertEqual(reason, f"{REPO} is gated on Hugging Face")
+        self.assertEqual(fetch.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_a_permanent_gate_failure_is_not_retried(self):
+        error = urllib.error.HTTPError(f"{self.address}/api/models/{REPO}/revision/main", 404, "missing", {}, None)
+        with (
+            mock.patch.object(hub, "_revision_info", side_effect=error) as fetch,
+            mock.patch.object(hub.time, "sleep") as sleep,
+        ):
+            reason = hub.gate_problem(REPO, "main")
+        self.assertIn("could not check whether org/model is gated or private on Hugging Face (HTTP Error 404", reason)
+        self.assertEqual(fetch.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_gate_problem_in_answer_checks_visibility_and_name(self):
+        public = {"id": REPO, "gated": False, "private": False}
+        self.assertIsNone(hub.gate_problem_in_answer(REPO, public))
+        self.assertEqual(
+            hub.gate_problem_in_answer(REPO, public | {"gated": "auto"}), f"{REPO} is gated on Hugging Face"
+        )
+        self.assertEqual(
+            hub.gate_problem_in_answer(REPO, public | {"private": True}), f"{REPO} is private on Hugging Face"
+        )
+        self.assertEqual(
+            hub.gate_problem_in_answer(REPO, public | {"id": "org/Model"}), f"{REPO} is named org/Model on Hugging Face"
+        )
+        self.assertIn("unexpected answer", hub.gate_problem_in_answer(REPO, []))

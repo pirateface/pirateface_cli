@@ -227,4 +227,7 @@ def seed_cache(per_file=False, threads=1):
     if not todo:
         print("\n    Nothing to seed or submit.")
         return
-    _print_summary(*_share_confirmed(todo, user.load_key(), per_file, threads))
+    needs, failed, later = _share_confirmed(todo, user.load_key(), per_file, threads)
+    _print_summary(needs, failed, later)
+    if failed:
+        raise user.SeedError(f"failed for: {' '.join(failed)}")

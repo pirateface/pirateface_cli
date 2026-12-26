@@ -104,6 +104,8 @@ def submit_new(
     if not direct:
         # The name and the files are hashed into the torrent, so the commit has to be known first.
         answer, name, files = plan_folder(repo, src, revision)
+        if reason := hub.gate_problem_in_answer(repo, answer):
+            raise SeedError(f"{reason}; refusing to package or submit it")
         revision = answer["sha"]
     # The shared-seeds default keeps each author in their own author--model folder (seed/package.py:seeds_folder
     # applies the same name; seed_listed reuses an old <model> folder that already holds the torrent). An

@@ -46,8 +46,20 @@ def _query(magnet):
         return None
 
 
+def _allowed_ws_hosts():
+    """(hostname, normalized_port) pairs allowed in a shard's web seed URL."""
+    allowed = {(host.lower(), None) for host in WS_HOSTS}
+    with contextlib.suppress(ValueError):
+        api_url = urllib.parse.urlsplit(config.API)
+        if api_url.scheme in ("http", "https") and api_url.hostname:
+            port = api_url.port
+            default_port = 443 if api_url.scheme == "https" else 80
+            allowed.add((api_url.hostname.lower(), None if port == default_port else port))
+    return allowed
+
+
 def _web_seed_from(query):
-    """(repo id, commit or None) from a magnet's web seed, or None when the line cannot be trusted.
+    """(repo id, commit or None, ws url) from a magnet's web seed, or None when the line cannot be trusted.
 
     A shard holds a bare magnet: the web seed's path is the only place the repo id appears, so the
     host must be the site's own (or PF_API's) and the name a plain owner/name -- a shard must not
@@ -56,22 +68,37 @@ def _web_seed_from(query):
     ws = query.get("ws") or []
     if len(ws) != 1:
         return None  # libtorrent honours every ws= in a magnet; a second one would be an unchecked server
+    raw = ws[0]
+    if raw != raw.strip() or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        return None
+    if any(ch in raw for ch in ("\\", "?", "#", ";")):
+        return None
     try:
-        url = urllib.parse.urlparse(ws[0])
+        url = urllib.parse.urlparse(raw)
+        port = url.port
     except ValueError:
-        return None  # a line urllib cannot parse (an unmatched "[" in the host, say) is skipped like any other
-    try:
-        hosts = WS_HOSTS | {urllib.parse.urlsplit(config.API).hostname or ""}
-    except ValueError:
-        hosts = WS_HOSTS  # a malformed PF_API must not take the index down with it
-    if url.scheme not in ("http", "https") or url.hostname not in hosts:
+        return None  # a line urllib cannot parse (an unmatched "[" or bad port, say) is skipped like any other
+    if url.scheme not in ("http", "https") or not url.hostname:
+        return None
+    if url.username is not None or url.password is not None or "@" in url.netloc:
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    if url.params or url.query or url.fragment:
+        return None
+    default_port = 443 if url.scheme == "https" else 80
+    norm_port = None if port == default_port else port
+    if (url.hostname.lower(), norm_port) not in _allowed_ws_hosts():
+        return None
+    unquoted_path = urllib.parse.unquote(url.path)
+    if "\\" in unquoted_path or any(part in (".", "..") for part in unquoted_path.split("/")):
         return None
     parts = [part for part in url.path.split("/") if part]
     if len(parts) < 4 or parts[0] != "api" or parts[1] != "ws":
         return None
     repo = f"{parts[2]}/{parts[3]}"
     commit = parts[4] if len(parts) > 4 and _COMMIT.fullmatch(parts[4]) else None
-    return (repo, commit, ws[0]) if _REPO.fullmatch(repo) else None
+    return (repo, commit, raw) if _REPO.fullmatch(repo) else None
 
 
 def _magnet_for(infohash, query, ws_url):
@@ -109,9 +136,11 @@ def _infohash_from(query):
         digest = xt.removeprefix("urn:btih:")
         if digest == xt:
             continue
-        if len(digest) == 32:
+        if len(digest) == 32 and "=" not in digest:
             with contextlib.suppress(ValueError):
-                return base64.b32decode(digest.upper()).hex()
+                raw = base64.b32decode(digest.upper())
+                if len(raw) == 20:
+                    return raw.hex()
         elif len(digest) == 40 and _HASH.fullmatch(digest):
             return digest.lower()
     return None

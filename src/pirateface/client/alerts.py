@@ -77,6 +77,10 @@ def _pump(session, debug, stop):
                     with _resume_cv:
                         _resume[_key(a.handle)] = lt.bencode(a.resume_data)
                         _resume_cv.notify_all()
+                if isinstance(a, lt.save_resume_data_failed_alert):
+                    with _resume_cv:
+                        _resume[_key(a.handle)] = None
+                        _resume_cv.notify_all()
                 if isinstance(a, lt.session_stats_alert):
                     _hash_requests = a.values.get("ses.num_outgoing_hash_request", _hash_requests)
                 if isinstance(a, (lt.dht_bootstrap_alert, lt.dht_mutable_item_alert, lt.dht_put_alert)):

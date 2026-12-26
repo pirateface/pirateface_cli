@@ -16,6 +16,8 @@ _.flags  # libtorrent add_torrent_params.flags, read by libtorrent (client/torre
 _.file_priorities  # libtorrent add_torrent_params.file_priorities, read by libtorrent (magnet.py, client/torrent/meta.py)
 _.download_limit  # libtorrent add_torrent_params.download_limit, read by libtorrent (fleet/hash_trees.py)
 _.renamed_files  # libtorrent add_torrent_params.renamed_files, read by libtorrent (client/torrent/per_file.py, fleet/per_file.py)
+_.total_uploaded  # libtorrent add_torrent_params.total_uploaded, read by libtorrent (fleet/resume.py)
+_.total_downloaded  # libtorrent add_torrent_params.total_downloaded, read by libtorrent (fleet/resume.py)
 _.addheaders  # urllib OpenerDirector.addheaders, read by urllib (seed/clients.py)
 _.bar_format  # tqdm bar_format, read by tqdm on each redraw (ui.py)
 _.initial  # tqdm's initial count, read when formatting the average rate (ui.py)

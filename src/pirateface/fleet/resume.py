@@ -8,6 +8,8 @@ file's manifest entry, and its record by the entry's (infohash, path): it reads 
 
 import contextlib
 import json
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -57,9 +59,25 @@ def expect_fetched(fleet_dir, infohash, ti, fetched=(), unsure=()):
     for i in fetched:
         path = _name(fs, i)
         if not files.get(path):
-            files[path] = now[path] or (_UNSURE if fs.file_size(i) else None)  # gone already, or empty and never made
+            record, size = now[path], fs.file_size(i)
+            if record and record[0] == size:
+                files[path] = record
+            else:
+                files[path] = _UNSURE if size or record else None  # gone, wrong size, or empty and never made
     for path in now.keys() - files.keys():  # a part file: every file of the torrent is in the record
         files[path] = now[path]
+
+
+def _is_link(path):
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _safe_dest(fleet_dir, torrent):
+    """Target path when it stays inside fleet_dir/resume and neither folder nor file is a symlink or junction."""
+    folder, dest = fleet_dir / RESUME_DIR, _path(fleet_dir, torrent)
+    if dest.parent != folder or "\\" in dest.name or _is_link(folder) or _is_link(dest):
+        return None
+    return dest
 
 
 def _name(fs, i):
@@ -95,11 +113,18 @@ def save_resume(fleet_dir, held, handles, file_handles=None):
 
 
 def _save_one(fleet_dir, torrent, handle):
+    dest = _safe_dest(fleet_dir, torrent)
+    if dest is None:
+        return False
     files = _expected.get((fleet_dir, _record_key(torrent)))
     # hash_trees may be saving resume data of the same torrent, to add it again. It never touches a per-file one,
     # whose handle is libtorrent's own.
     with handle.lock if isinstance(torrent, str) else contextlib.nullcontext():
-        if files is None or handle.status().state not in _COMPLETE:
+        if files is None:
+            return False
+        status = handle.status()
+        errc = getattr(status, "errc", None)
+        if status.state not in _COMPLETE or (errc and errc.value()):
             return False
         ti = handle.torrent_file()
         blob = alerts.resume_data(handle, flags=int(lt.save_resume_flags_t.flush_disk_cache))
@@ -109,7 +134,7 @@ def _save_one(fleet_dir, torrent, handle):
     if len(data) > _cap(ti):
         raise ValueError(f"{len(data)} bytes is over the {_cap(ti)} byte limit")
     # 0600: the trackers can include this account's own announce URL.
-    write_bytes(_path(fleet_dir, torrent), data, mode=0o600)
+    write_bytes(dest, data, mode=0o600)
     return True
 
 
@@ -127,11 +152,29 @@ def prepare(atp, fleet_dir, torrent):
 def attach_resume(atp, fleet_dir, torrent):
     """The params to add when saved resume data still matches the files, else None. They are read_resume_data's own
     object, so its hash trees stay with the piece list: without them one bad byte fails every piece."""
-    path = _path(fleet_dir, torrent)
+    path = _safe_dest(fleet_dir, torrent)
+    limit = _cap(atp.ti)
     try:
-        if path.stat().st_size > _cap(atp.ti):
+        if path is None:
             return None
-        head, _, blob = path.read_bytes().partition(b"\n")
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode) or fst.st_size > limit:
+                return None
+            with os.fdopen(fd, "rb") as f:
+                fd = None
+                raw = f.read(limit + 1)
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if len(raw) > limit:
+            return None
+        head, _, blob = raw.partition(b"\n")
         files = json.loads(head)
         if files != _snapshot(fleet_dir, torrent, atp.ti):
             return None
@@ -140,7 +183,9 @@ def attach_resume(atp, fleet_dir, torrent):
             return None
     except Exception:  # missing or damaged: the files are checked instead
         return None
-    parsed.ti, parsed.save_path, parsed.flags, parsed.trackers = atp.ti, atp.save_path, atp.flags, list(atp.trackers)
+    parsed.ti, parsed.save_path, parsed.flags = atp.ti, atp.save_path, atp.flags
+    parsed.trackers, parsed.tracker_tiers = list(atp.trackers), list(atp.tracker_tiers)
+    parsed.total_uploaded = parsed.total_downloaded = 0
     parsed.renamed_files = atp.renamed_files  # where a per-file torrent finds its file
     _expected[fleet_dir, _record_key(torrent)] = files
     return parsed
@@ -149,13 +194,15 @@ def attach_resume(atp, fleet_dir, torrent):
 def prune_resume(fleet_dir, held):
     """Delete resume files of torrents no longer held, and temp files a killed save left."""
     folder = fleet_dir / RESUME_DIR
-    if folder.is_symlink():  # what is behind it is the user's
-        return
-    keep = {_path(fleet_dir, entry.infohash) for entry in held.entries}
-    keep |= {_path(fleet_dir, entry) for entry in held.entries if not entry.partial}
-    for path in folder.glob("*"):
-        if path not in keep and is_resume_data(fleet_dir, path):
-            path.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        if _is_link(folder):  # what is behind it is the user's
+            return
+        keep = {_path(fleet_dir, entry.infohash) for entry in held.entries}
+        keep |= {_path(fleet_dir, entry) for entry in held.entries if not entry.partial}
+        for path in folder.glob("*"):
+            with contextlib.suppress(OSError):
+                if path not in keep and not _is_link(path) and is_resume_data(fleet_dir, path):
+                    path.unlink(missing_ok=True)
 
 
 def _path(fleet_dir, torrent):

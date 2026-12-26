@@ -11,6 +11,7 @@ import signal
 import tempfile
 import time
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -116,10 +117,9 @@ class SeedWhatIsBuilt(unittest.TestCase):
                 if running.ready != before or before > time.monotonic():
                     break
 
-        # The first answer is applied twice: at the start, and again when the next one is asked for.
         with (
             patch.object(builder.Builder, "wait", with_a_turn),
-            patch.object(smart_plan, "fetch", side_effect=[plans[0], *plans, KeyboardInterrupt]) as fetch,
+            patch.object(smart_plan, "fetch", side_effect=[*plans, KeyboardInterrupt]) as fetch,
             patch.object(fleet, "POLL_SECONDS", 0.0001),
             self.assertRaises(KeyboardInterrupt),
         ):
@@ -280,13 +280,14 @@ class SeedWhatIsBuilt(unittest.TestCase):
             held.entries.append(entry)
         held.save()
         small = PlanModel("org/new", "f" * 40, "", (PlanFile("x", "", MIB, 0, 9),))
-        plan = Plan(MIB, MIB, (small,), tuple(entry.infohash for entry in held.entries))
+        expiry = datetime.max.replace(tzinfo=UTC)
+        plan = Plan(MIB, MIB, (small,), tuple(entry.infohash for entry in held.entries), expiry)
         built = 0
         for budget in (20 * MIB, 26 * MIB):  # full, and with room for the small file or a build but not for both
             with self.subTest(budget=budget):
                 fetched = self.enterContext(patch.object(fleet, "_fetch"))
                 evicted = self.enterContext(patch.object(fleet, "_evict"))
-                self.smart_seed(plan if budget > 20 * MIB else Plan(MIB, 0, (), plan.evict), budget=budget)
+                self.smart_seed(plan if budget > 20 * MIB else Plan(MIB, 0, (), plan.evict, expiry), budget=budget)
                 self.assertEqual((fetched.call_count, evicted.call_count), (0, 0))
                 built += 1  # without room it is built all the same, and not kept
                 self.assertEqual(len(self.submitted), built)

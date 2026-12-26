@@ -12,6 +12,7 @@ import io
 import json
 import unittest
 import urllib.error
+from datetime import UTC, datetime
 from unittest import mock
 
 from pirateface.config import API
@@ -55,7 +56,7 @@ class _Answer:
 
 
 class PlanRequest(unittest.TestCase):
-    def request_plan(self, holding, budget=1_000, response=None, key=None):
+    def request_plan(self, holding, budget=1_000, response=None, key=None, policy=None):
         seen = {}
 
         def fake_request(url, timeout, *, method=None, headers=None, data=None):
@@ -70,7 +71,7 @@ class PlanRequest(unittest.TestCase):
             return key
 
         with mock.patch.object(plan, "request", fake_request), mock.patch.object(plan, "read_key", fake_read_key):
-            result = plan.fetch(budget, holding)
+            result = plan.fetch(budget, holding, policy=policy)
         return result, seen
 
     def assert_unavailable(self, response, message):
@@ -131,6 +132,59 @@ class PlanRequest(unittest.TestCase):
         self.assertEqual(model.files[0].path, "weights.bin")
         self.assertEqual(model.files[0].file_root, "b" * 64)
         self.assertEqual(model.files[0].size_bytes, 20)
+
+    def parsed(self, **fields):
+        return self.request_plan([], response=json.dumps(PLAN | fields).encode())[0]
+
+    def test_evict_entries_are_objects_or_plain_roots(self):
+        self.assertEqual(self.parsed(evict=[{"file_root": "d" * 64}, "e" * 64]).evict, ("d" * 64, "e" * 64))
+
+    def test_evict_entries_that_name_no_file_are_dropped(self):
+        entries = [
+            f" {'d' * 64}\n",
+            "",
+            "  ",
+            {},
+            {"file_root": None},
+            {"file_root": " "},
+            {"file_root": 7},
+            None,
+            7,
+            [],
+        ]
+        self.assertEqual(self.parsed(evict=entries).evict, ("d" * 64,))
+        for evict in (None, {}, "d" * 64, 7):
+            with self.subTest(evict=evict):
+                self.assertEqual(self.parsed(evict=evict).evict, ())
+
+    def test_the_eviction_expiry_is_an_aware_utc_time(self):
+        expected = datetime(2026, 12, 26, 20, 10, tzinfo=UTC)
+        for value in (
+            "2026-12-26T20:10:00Z",
+            "2026-12-26T20:10:00.000Z",
+            "2026-12-26T22:10:00+02:00",
+            "2026-12-26T20:10:00",
+        ):
+            with self.subTest(value=value):
+                expiry = self.parsed(evict_expires_at=value).evict_expires_at
+                self.assertEqual((expiry, expiry.tzinfo), (expected, UTC))
+
+    def test_no_readable_expiry_is_none(self):
+        self.assertIsNone(self.parsed().evict_expires_at)
+        for value in (None, "", "soon", "2026-13-40T00:00:00Z", 1_798_000_000, "0001-01-01T00:00:00+02:00"):
+            with self.subTest(value=value):
+                self.assertIsNone(self.parsed(evict_expires_at=value).evict_expires_at)
+
+    def test_a_policy_is_sent_as_given(self):
+        policy = {"max_account_copies": 2, "file_size_gb": [0.5, 20.0], "avoid_authors": ["org"]}
+        _, seen = self.request_plan([], policy=policy)
+        self.assertEqual(json.loads(seen["data"])["policy"], policy)
+
+    def test_no_policy_is_left_out(self):
+        for policy in (None, {}):
+            with self.subTest(policy=policy):
+                _, seen = self.request_plan([], policy=policy)
+                self.assertNotIn("policy", json.loads(seen["data"]))
 
     def test_a_missing_endpoint_is_unavailable(self):
         error = urllib.error.HTTPError(f"{API}/api/smart-seed/plan", 404, "Not Found", {}, None)

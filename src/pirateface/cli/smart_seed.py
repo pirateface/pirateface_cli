@@ -2,8 +2,11 @@ import argparse
 import sys
 
 from pirateface.cli.arguments import (
+    _account_copies,
+    _Authors,
     _budget_or_zero,
     _connections,
+    _file_size_gb,
     _hashing_threads,
     _max_size,
     _nonempty,
@@ -103,6 +106,25 @@ def _add_smart_seed_options(fl):
         "qBittorrent over its Web UI (QBT_URL, QBT_USER, QBT_PASS; keeps seeding after pf stops). "
         "qBittorrent must see --dir at the same path. Not with --build",
     )
+    fl.add_argument(
+        "--max-account-copies",
+        type=_account_copies,
+        metavar="N",
+        help="download no file that N other nodes of your account already have, 1 to 8 (default: the server's choice)",
+    )
+    fl.add_argument(
+        "--file-size-gb",
+        type=_file_size_gb,
+        metavar="MIN:MAX",
+        help="download only files from MIN to MAX decimal GB, for example 1:50 or 0.5:20",
+    )
+    fl.add_argument(
+        "--avoid-author",
+        action=_Authors,
+        metavar="AUTHOR",
+        help="download nothing from this Hugging Face user or organization; repeatable, or separated by commas "
+        "(at most 100)",
+    )
 
 
 def register(sub):
@@ -135,6 +157,11 @@ def run(args):
         args.budget = 0
     if not args.budget and not args.build:
         sys.exit("error: --budget 0 needs --build; to download and seed, use a budget above zero bytes")
+    if not args.budget and (args.max_account_copies or args.file_size_gb or args.avoid_author):
+        sys.exit(
+            "error: --max-account-copies, --file-size-gb and --avoid-author need a --budget: they choose what is "
+            "downloaded, not what is built"
+        )
     if args.build and args.client == "qbittorrent":
         # The builder seeds from pf's own session, which would then run beside qBittorrent, outside its network settings.
         sys.exit("error: --build does not work with --client qbittorrent: built models are seeded by pf's own session")

@@ -4,6 +4,8 @@ import os
 import re
 
 _WORK_NAME = re.compile(r"[A-Za-z0-9._-]{1,24}")
+_AUTHOR = re.compile(r"\w[\w.-]{0,95}", re.ASCII)
+_MAX_AUTHORS = 100  # the most the plan endpoint accepts
 
 
 def _nonempty(value):
@@ -49,6 +51,34 @@ def _max_ram_gb(value):
 
 def _download_rate(value):
     return _validate(value, float, lambda n: n > 0 and math.isfinite(n), "use a positive number of MB/s")
+
+
+def _account_copies(value):
+    return _validate(value, int, lambda n: 1 <= n <= 8, "use a whole number from 1 to 8")
+
+
+def _file_size_gb(value):
+    """MIN:MAX in decimal GB, as [min, max]."""
+    return _validate(
+        value,
+        lambda text: [float(size) for size in text.split(":")],
+        lambda sizes: len(sizes) == 2 and all(map(math.isfinite, sizes)) and 0 <= sizes[0] <= sizes[1],
+        "use MIN:MAX in GB, for example 1:50 or 0.5:20",
+    )
+
+
+class _Authors(argparse.Action):
+    """Collects the names of every use of a repeatable option, commas split, each name once."""
+
+    def __call__(self, _parser, namespace, values, *_):
+        names = [name.strip() for name in values.split(",")]
+        for name in names:
+            if not _AUTHOR.fullmatch(name):
+                raise argparse.ArgumentError(self, f"not a Hugging Face author name: {name!r}")
+        authors = list(dict.fromkeys([*(getattr(namespace, self.dest) or []), *names]))
+        if len(authors) > _MAX_AUTHORS:
+            raise argparse.ArgumentError(self, f"use at most {_MAX_AUTHORS} authors")
+        setattr(namespace, self.dest, authors)
 
 
 def _connections(value):

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.error
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -357,16 +358,9 @@ def _first_plan(args, held, stats, node, name, builder):
     wait = builder.wait if builder else time.sleep
     while True:
         try:
-            return plan.fetch(args.budget, held.held_roots(), node, name)
+            return plan.fetch(args.budget, held.held_roots(), node, name, plan.policy_of(args))
         except plan.Unavailable as e:
-            print(
-                f"[pirateface] smart-seed: {e}; what is held stays seeded. Asking again in {backoff} s.",
-                file=sys.stderr,
-            )
-            if stats:
-                stats.phase("retry", backoff)
-            wait(backoff)
-            backoff = min(backoff * 2, BACKOFF_CAP)
+            backoff = _back_off(e, backoff, wait, stats)
 
 
 def _count(entries):
@@ -410,6 +404,8 @@ def _finish_first(current, held):
 
 
 def _loop(args, fleet_dir, held, current, client, live, plan_box, stats, node, name, builder):
+    """Apply a plan, wait, fetch the next one and apply that at once: what a plan lets go expires in minutes. After a
+    failure the last plan is applied again, without its evictions, and the next one is asked for without the wait."""
     backoff = BACKOFF_START
     wait = builder.wait if builder else time.sleep
     rejected = set()  # infohashes libtorrent refused: later plans skip them, stalls are tried again
@@ -426,56 +422,64 @@ def _loop(args, fleet_dir, held, current, client, live, plan_box, stats, node, n
                 stats,
                 builder.reserve() if builder else 0,
                 rejected=rejected,
-                refresh_held=fetched,
+                fetched=fetched,
             )
+        except (OSError, RuntimeError) as e:  # a local failure (disk, manifest): every held file is kept
             fetched = False
-            if stats:
-                stats.phase("refreshing")
-            nxt = plan.fetch(args.budget, held.held_roots(), node, name)
-        except plan.Unavailable as e:
-            fetched = False
-            print(
-                f"[pirateface] smart-seed: {e}; what is held stays seeded. Asking again in {backoff} s.",
-                file=sys.stderr,
-            )
-            if stats:
-                stats.phase("retry", backoff)
-            wait(backoff)
-            backoff = min(backoff * 2, BACKOFF_CAP)
+            backoff = _back_off(e, backoff, wait, stats)
             continue
-        except (OSError, RuntimeError) as e:
-            fetched = False
-            # A local failure (disk, manifest): every held file is kept; ask again after a pause.
-            print(
-                f"[pirateface] smart-seed: {e}; what is held stays seeded. Asking again in {backoff} s.",
-                file=sys.stderr,
-            )
+        if fetched:
+            backoff = BACKOFF_START
+            heartbeat.send(args.budget, held.entries, live, node, name)  # a beat after every rotation
+            delay = POLL_SECONDS * random.uniform(1 - JITTER, 1 + JITTER)
             if stats:
-                stats.phase("retry", backoff)
-            wait(backoff)
-            backoff = min(backoff * 2, BACKOFF_CAP)
-            continue
-        backoff = BACKOFF_START
-        fetched = True
-        current = nxt
-        plan_box["plan"] = nxt
-        heartbeat.send(args.budget, held.entries, live, node, name)  # a beat after every rotation
-        delay = POLL_SECONDS * random.uniform(1 - JITTER, 1 + JITTER)
+                stats.phase("waiting", delay)
+            wait(delay)
         if stats:
-            stats.phase("waiting", delay)
-        wait(delay)
+            stats.phase("refreshing")
+        try:
+            current = plan.fetch(args.budget, held.held_roots(), node, name, plan.policy_of(args))
+            fetched = True
+        except (plan.Unavailable, OSError, RuntimeError) as e:
+            fetched = False
+            backoff = _back_off(e, backoff, wait, stats)
 
 
-def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0, rejected=None, refresh_held=True):
+def _back_off(error, backoff, wait, stats):
+    """Say what failed and pause. Returns the pause after the next failure."""
+    print(
+        f"[pirateface] smart-seed: {error}; what is held stays seeded. Asking again in {backoff} s.",
+        file=sys.stderr,
+    )
+    if stats:
+        stats.phase("retry", backoff)
+    wait(backoff)
+    return min(backoff * 2, BACKOFF_CAP)
+
+
+def _utcnow():
+    return datetime.now(UTC)
+
+
+def _without_stale_evictions(current, fetched):
+    """The plan, naming files to evict only when it was just fetched and says that they may still go: a file that had
+    enough seeders when the plan was made may have lost them since."""
+    if fetched and current.evict_expires_at is not None and _utcnow() < current.evict_expires_at:
+        return current
+    return dataclasses.replace(current, evict=())
+
+
+def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0, rejected=None, fetched=True):
     """One plan applied: prune entries whose files are gone, evict only what frees space for named
     higher-priority files, fetch the missing files, and record what was placed. `rejected` infohashes are not
-    fetched again: libtorrent already refused that torrent. refresh_held is False on a retry after a failed plan
-    fetch, so a held magnet torrent is not asked for at the site again before a plan arrives."""
+    fetched again: libtorrent already refused that torrent. fetched is False when the plan is applied again
+    after a failure: then no complete file is evicted, and a held magnet torrent is not asked for at the site again
+    before a plan arrives."""
     if rejected is None:
         rejected = set()
     held.entries = [entry for entry in held.entries if on_disk(fleet_dir, entry)]
     if isinstance(client, Session):
-        client.keep_seeding(held, refresh_held)
+        client.keep_seeding(held, fetched)
     else:
         client.keep_seeding(held)
     unfinished = [entry for entry in held.entries if entry.full_bytes]
@@ -488,6 +492,8 @@ def _apply(budget_bytes, current, fleet_dir, held, client, stats=None, reserve=0
     built = built_here(fleet_dir, held.entries)
     incomplete = _incomplete(held, client.handles)
     parked = _STALLS.parked(time.time())
+    # Only now: the checks above can take longer than the plan's evictions are good for.
+    current = _without_stale_evictions(current, fetched)
     decision = apply.decide(
         current, held.entries, budget_bytes, fleet_dir, built, reserve, incomplete, parked, rejected
     )

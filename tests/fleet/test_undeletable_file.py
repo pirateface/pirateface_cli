@@ -6,6 +6,7 @@ file stops counting against the budget and the node takes more disk than was ple
 
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -27,7 +28,7 @@ class UndeletableFile(unittest.TestCase):
                 PlanModel(f"o/{name}", key * 40, "", (PlanFile(f"{name}.bin", "", size, 0, 0),))
                 for name, key, size in (("small", "b", 5), ("big", "c", 12))
             )
-            plan = Plan(20, 17, (small, big), (old.infohash,))
+            plan = Plan(20, 17, (small, big), (old.infohash,), datetime.max.replace(tzinfo=UTC))
             client = runner.Session(fleet)
 
             def fetching(model, files, _sharing, started):

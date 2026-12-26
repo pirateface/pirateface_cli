@@ -104,6 +104,7 @@ class LocalSite:
                 if self.path.endswith("/heartbeat"):
                     site.beats.append(body)
                 plan = {"budget_bytes": 1 << 30, "allocated_bytes": 0, "models": site.models, "evict": site.evict}
+                plan["evict_expires_at"] = "9999-01-01T00:00:00Z"
                 site.plans += self.path.endswith("/plan")
                 self.answer(200, json.dumps(plan).encode())
 

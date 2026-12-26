@@ -121,6 +121,7 @@ def _ensure_public_repo(run, job):
 
 
 def _build_and_submit(run, job, total, saved):
+    had_saved = any(saved)
     for attempt in range(2):
         lease = Lease(run.key, job["leaseId"], total, run.name, post=run.post)
         try:
@@ -144,7 +145,7 @@ def _build_and_submit(run, job, total, saved):
                 run.lane.publish("submitting", job["repoId"])
                 block_proofs = proofs.answer(run.key, data, blocks)
         except (ValueError, RuntimeError) as e:
-            if attempt or not any(saved):
+            if attempt or not had_saved:
                 raise
             # Retry a corrupt checkpoint once, after closing the sidecar. Never replay a POST here.
             print(f"    Discarded unusable checkpoint ({e}); rebuilding from scratch.")
@@ -304,6 +305,13 @@ def _work_once(
         raise WorkUnreachable(f"lease refused ({status}): {_said(job, 'request failed')}", status=status)
     if status != 200:
         raise user.SeedError(f"lease refused ({status}): {_said(job, 'request failed')}")
+    problem = (
+        state._problem({"leaseId": job.get("leaseId"), "job": job})
+        if isinstance(job, dict)
+        else "response is not an object"
+    )
+    if problem:
+        raise WorkUnreachable(f"lease returned an invalid job ({problem})", status=status)
     return _process_job(job, key, trackers, name, max_bytes, max_download_rate, connections, fresh=True, **options)
 
 
@@ -324,8 +332,10 @@ def _resume_once(
     given back because an older pf filtered its files with another rule."""
     control.current.get().publish("resuming", saved["job"]["repoId"])
     saved = {**saved, "job": {**saved["job"], "files": kept_files(saved["job"]["files"])}}
+    # A finished submission only retries POST /api/work/complete and downloads nothing: a lower --max-size must not wipe it.
+    cap = None if saved.get("submission") else max_bytes
     try:
-        _job_size(saved["job"], max_bytes)
+        _job_size(saved["job"], cap)
     except Oversize:
         state.clear(name)
         raise
@@ -344,4 +354,4 @@ def _resume_once(
     print(f"Resuming {saved['job'].get('repoId', 'saved job')}.")
     options = {"threads": threads, "post": post, "submission": saved.get("submission"), "keep": keep}
     options["same_rule"] = saved.get("rule") == SKIP.pattern
-    return _process_job(saved["job"], key, trackers, name, max_bytes, max_download_rate, connections, **options)
+    return _process_job(saved["job"], key, trackers, name, cap, max_download_rate, connections, **options)

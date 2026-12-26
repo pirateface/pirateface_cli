@@ -9,7 +9,7 @@ def _job_size(job, max_bytes):
     # cannot be totalled or compared safely either, and state.py's saved-lease check accepts ints
     # only: the same refusal as no size at all, so a fresh lease and a resumed one cannot disagree.
     sizes = [f.get("size") for f in job["files"]]
-    if any(s is None or not isinstance(s, int) or isinstance(s, bool) for s in sizes):
+    if any(s is None or not isinstance(s, int) or isinstance(s, bool) or s < 0 for s in sizes):
         # Refused with or without a cap: a lease that does not say how big it is cannot be checked against one,
         # and it cannot even be totalled for the line printed below.
         raise Oversize(f"{job['repoId']}: the lease does not say how big its files are")

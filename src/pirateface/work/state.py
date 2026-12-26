@@ -58,9 +58,11 @@ def _problem(state):
     repo = job.get("repoId")
     if not isinstance(repo, str):
         return "job.repoId is missing or not a string"
-    owner, _, name = repo.partition("/")
-    if not owner or not name:
-        return "job.repoId is not an owner/name pair"
+    parts = repo.split("/")
+    if len(parts) not in (1, 2) or any(
+        not p or p in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", p) for p in parts
+    ):
+        return "job.repoId is not a valid repo id"
     files = job.get("files")
     if not isinstance(files, list):
         return "job.files is missing or not a list"

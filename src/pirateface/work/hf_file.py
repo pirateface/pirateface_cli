@@ -200,7 +200,7 @@ def _xet_source(redirect, headers, host):
 
 
 def file_url(repo, revision, path):
-    return f"{hub.HF}/{repo}/resolve/{urllib.parse.quote(revision)}/{urllib.parse.quote(path)}"
+    return f"{hub.HF}/{repo}/resolve/{urllib.parse.quote(revision, safe='')}/{urllib.parse.quote(path)}"
 
 
 def list_xet_files(repo, revision):

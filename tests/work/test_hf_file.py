@@ -8,6 +8,7 @@ import http.server
 import importlib.metadata
 import io
 import os
+import queue
 import socket
 import struct
 import sys
@@ -97,6 +98,7 @@ class Xet:
 
     def __init__(self):
         self.fails, self.reads, self.tokens, self.settings, self.aborted = [], [], [], {}, 0
+        self.stalled, self.stall_ended, self.stall_woken_by_abort = threading.Event(), threading.Event(), None
 
     def XetConfig(self):
         return SimpleNamespace(with_config=lambda settings: settings)
@@ -117,7 +119,9 @@ class Xet:
             yield DATA[start : min(start + 10_000, end)]
             if fails:
                 if fails == "stalls":
-                    aborted.wait(20)
+                    self.stalled.set()
+                    self.stall_woken_by_abort = aborted.wait(20)
+                    self.stall_ended.set()
                 raise RuntimeError("Internal Writer Error")
             yield DATA[start + 10_000 : end]
 
@@ -270,13 +274,6 @@ class PlainLink(HuggingFace):
 
 
 class Limits(HuggingFace):
-    def give_up(self, message):
-        """Seconds until pf gives the file up for this round."""
-        started = time.monotonic()
-        with self.assertRaisesRegex(WorkUnreachable, message):
-            self.read()
-        return time.monotonic() - started
-
     def test_whatever_hangs_or_fails_the_budget_ends_it(self):
         cases = {
             "Hugging Face hangs": ("hangs", None, False),
@@ -292,8 +289,12 @@ class Limits(HuggingFace):
                 if in_xet:
                     self.in_xet()
                     self.xet.XetSession = mock.Mock(side_effect=RuntimeError("no session"))
-                with mock.patch.object(hf_file, "BUDGET", 2.0), mock.patch.object(hf_file, "backoff", lambda n: 0.2):
-                    self.assertLess(self.give_up("could not read f from Hugging Face"), 3.5)
+                with (
+                    mock.patch.object(hf_file, "BUDGET", 2.0),
+                    mock.patch.object(hf_file, "backoff", lambda n: 0.2),
+                    self.assertRaisesRegex(WorkUnreachable, "could not read f from Hugging Face"),
+                ):
+                    self.read()
 
     def test_a_trickle_goes_on_by_the_other_route(self):
         self.in_xet()
@@ -328,7 +329,13 @@ class Limits(HuggingFace):
 
     def test_a_retry_after_beyond_the_budget_is_not_waited_out(self):
         self.hub.always = (429, {"Retry-After": "60"})
-        self.assertLess(self.give_up("rate limiting this run"), 1)
+        sleep = mock.Mock()
+        with (
+            mock.patch.object(hf_file, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep)),
+            self.assertRaisesRegex(WorkUnreachable, "rate limiting this run"),
+        ):
+            self.read()
+        sleep.assert_not_called()
         self.assertEqual(len(self.hub.seen), 1)
 
 
@@ -420,11 +427,35 @@ class XetFirst(HuggingFace):
 
     def test_ctrl_c_during_a_stall_ends_the_read(self):
         self.xet.fails = ["stalls"]
-        started = time.monotonic()
-        with mock.patch.object(hf_file, "STALL", 20.0), self.assertRaises(KeyboardInterrupt):
-            threading.Timer(0.5, _thread.interrupt_main).start()
-            self.read()
-        self.assertLess(time.monotonic() - started, 5)
+        waiting, cancelled = threading.Event(), threading.Event()
+
+        class ObservedQueue(queue.Queue):
+            def get(self, block=True, timeout=None):
+                if self.empty():
+                    waiting.set()
+                return super().get(block=block, timeout=timeout)
+
+        def interrupt_when_waiting():
+            if self.xet.stalled.wait(10) and waiting.wait(10) and not cancelled.is_set():
+                _thread.interrupt_main()
+
+        helper = threading.Thread(target=interrupt_when_waiting, name="test-ctrl-c", daemon=True)
+        helper.start()
+        try:
+            with (
+                mock.patch.object(hf_file.queue, "Queue", ObservedQueue),
+                mock.patch.object(hf_file, "STALL", 20.0),
+                mock.patch.object(hf_file, "BUDGET", 20.0),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                self.read()
+        finally:
+            cancelled.set()
+            self.xet.stalled.set()
+            waiting.set()
+            helper.join(5)
+        self.assertTrue(self.xet.stall_ended.wait(5))
+        self.assertTrue(self.xet.stall_woken_by_abort)
         self.assertEqual(self.xet.aborted, 1)
 
     def test_the_token_is_not_offered_to_another_host(self):

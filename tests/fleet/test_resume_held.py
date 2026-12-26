@@ -494,8 +494,11 @@ class ResumeHeldTests(_HeldTorrent):
 
     def _flip(self, path):
         """Another last byte, at another modification time."""
-        before, data = path.stat().st_mtime_ns, path.read_bytes()
-        path.write_bytes(data[:-1] + bytes([data[-1] ^ 255]))
+        before = path.stat().st_mtime_ns
+        with path.open("r+b") as part:
+            data = part.read()
+            part.seek(-1, os.SEEK_END)
+            part.write(bytes([data[-1] ^ 255]))
         os.utime(path, ns=(before, before + 1_000_000_000))
 
     def _torrent_of(self, files):

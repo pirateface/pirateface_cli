@@ -102,7 +102,7 @@ class LinkedFolderTests(unittest.TestCase):
                 (src / name).write_bytes(b"x")
             for link, target in links.items():
                 (src / link).parent.mkdir(parents=True, exist_ok=True)
-                (src / link).symlink_to(target, target_is_directory=True)
+                (src / link).symlink_to(Path(target), target_is_directory=True)
             for reverse in (False, True):
                 with patch("pirateface.seed.package.os.walk", in_order(reverse)):
                     try:

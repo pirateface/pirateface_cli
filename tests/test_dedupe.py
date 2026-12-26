@@ -89,6 +89,8 @@ class DedupeSafetyTests(unittest.TestCase):
             self.assertEqual(len(by_digest), 1)
 
             blob.write_bytes(b"BRAND-NEW-DATA!")
+            st = blob.stat()
+            os.utime(blob, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
             with mock.patch("sys.stderr"):
                 ok = compare._link_to(target, blob, target_snap=snapshots[target], blob_snap=snapshots[blob])
             self.assertFalse(ok)

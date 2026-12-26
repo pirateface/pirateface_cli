@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-  workflow_dispatch: # all four test jobs on a branch, for a pull request that changes Windows code
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -41,10 +41,10 @@ jobs:
     strategy:
       # Both platforms report: one red job must not hide the other.
       fail-fast: false
-      # Pull requests: one job. Main and runs by hand: both platforms and every Python pyproject.toml allows.
+      # Every run tests both platforms on every Python pyproject.toml allows.
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.13"]' || '["3.12", "3.13"]') }}
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

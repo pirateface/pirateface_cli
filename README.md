@@ -28,6 +28,8 @@ Downloads HF models over BitTorrent from [Pirate Face](https://pirateface.co) se
 uv tool install pirateface && pf status
 ```
 
+On Windows, `libtorrent` needs the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
 For the Hugging Face hook (transformers, diffusers, `hf download` pulling from the swarm), install into the environment where you run those tools:
 
 ```sh

@@ -2,6 +2,7 @@
 individual files the network needs most inside the pledged budget, and which held files it may evict."""
 
 import json
+import time
 import urllib.error
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -40,6 +41,7 @@ class Plan:
     models: tuple
     evict: tuple
     evict_expires_at: datetime | None = None
+    evict_deadline: float | None = None
 
 
 def _number(entry, key):
@@ -68,7 +70,7 @@ def _parse_evict(entries):
     return tuple(root.strip() for root in roots if isinstance(root, str) and root.strip())
 
 
-def _parse_expiry(value):
+def _parse_time(value):
     """An ISO 8601 time as an aware UTC datetime, or None when there is none to read."""
     if not isinstance(value, str):
         return None
@@ -79,7 +81,7 @@ def _parse_expiry(value):
         return None
 
 
-def _parse(body):
+def _parse(body, received_at=None):
     if not isinstance(body, dict):
         raise Unavailable("the Smart Seeding plan's answer is not an object")
     try:
@@ -94,12 +96,18 @@ def _parse(body):
         )
     except (KeyError, TypeError, ValueError) as e:
         raise Unavailable(f"the Smart Seeding plan's answer is malformed: {e}") from e
+    generated_at = _parse_time(body.get("generated_at"))
+    evict_expires_at = _parse_time(body.get("evict_expires_at"))
+    evict_deadline = None
+    if generated_at is not None and evict_expires_at is not None and received_at is not None:
+        evict_deadline = received_at + (evict_expires_at - generated_at).total_seconds()
     return Plan(
         budget_bytes=int(_number(body, "budget_bytes")),
         allocated_bytes=int(_number(body, "allocated_bytes")),
         models=models,
         evict=_parse_evict(body.get("evict")),
-        evict_expires_at=_parse_expiry(body.get("evict_expires_at")),
+        evict_expires_at=evict_expires_at,
+        evict_deadline=evict_deadline,
     )
 
 
@@ -150,6 +158,7 @@ def fetch(budget_bytes, holding, node_id=None, name=None, policy=None):
             data=_plan_json(budget_bytes, holding, node_id, name, policy),
         ) as answer:
             body = json.loads(answer.read())
+            received_at = time.monotonic()
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise Unavailable(
@@ -160,4 +169,4 @@ def fetch(budget_bytes, holding, node_id=None, name=None, policy=None):
         raise Unavailable(f"the server refused the Smart Seeding plan request (HTTP {e.code})") from e
     except Exception as e:  # no connection, timeout, a body that is not JSON: an outage, not an answer
         raise Unavailable(f"could not reach the Smart Seeding plan: {e}") from e
-    return _parse(body)
+    return _parse(body, received_at=received_at)

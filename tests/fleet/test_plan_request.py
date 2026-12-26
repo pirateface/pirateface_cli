@@ -175,6 +175,32 @@ class PlanRequest(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(self.parsed(evict_expires_at=value).evict_expires_at)
 
+    def test_evict_deadline_is_measured_from_the_server_generated_at(self):
+        with mock.patch.object(plan.time, "monotonic", return_value=500.0):
+            result = self.parsed(
+                generated_at="2026-12-26T20:00:00Z",
+                evict_expires_at="2026-12-26T20:10:00Z",
+            )
+        self.assertEqual(result.evict_deadline, 1100.0)
+        self.assertEqual(result.evict_expires_at, datetime(2026, 12, 26, 20, 10, tzinfo=UTC))
+
+    def test_an_expiry_at_or_before_generated_at_is_already_expired(self):
+        cases = (("2026-12-26T20:00:00Z", 500.0), ("2026-12-26T19:50:00Z", -100.0))
+        for expires, deadline in cases:
+            with self.subTest(expires=expires), mock.patch.object(plan.time, "monotonic", return_value=500.0):
+                result = self.parsed(
+                    generated_at="2026-12-26T20:00:00Z",
+                    evict_expires_at=expires,
+                )
+            self.assertEqual(result.evict_deadline, deadline)
+            self.assertLessEqual(result.evict_deadline, 500.0)
+
+    def test_without_generated_at_the_deadline_is_none_and_the_expiry_is_kept(self):
+        with mock.patch.object(plan.time, "monotonic", return_value=500.0):
+            result = self.parsed(evict_expires_at="2026-12-26T20:10:00Z")
+        self.assertIsNone(result.evict_deadline)
+        self.assertEqual(result.evict_expires_at, datetime(2026, 12, 26, 20, 10, tzinfo=UTC))
+
     def test_a_policy_is_sent_as_given(self):
         policy = {"max_account_copies": 2, "file_size_gb": [0.5, 20.0], "avoid_authors": ["org"]}
         _, seen = self.request_plan([], policy=policy)

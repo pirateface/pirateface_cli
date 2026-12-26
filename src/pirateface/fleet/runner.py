@@ -461,11 +461,20 @@ def _utcnow():
     return datetime.now(UTC)
 
 
+def _monotonic():
+    return time.monotonic()
+
+
 def _without_stale_evictions(current, fetched):
     """The plan, naming files to evict only when it was just fetched and says that they may still go: a file that had
-    enough seeders when the plan was made may have lost them since."""
-    if fetched and current.evict_expires_at is not None and _utcnow() < current.evict_expires_at:
-        return current
+    enough seeders when the plan was made may have lost them since. A monotonic deadline set from the server's
+    generated_at is immune to wall-clock skew and NTP jumps; evict_expires_at is the fallback."""
+    if not fetched:
+        return dataclasses.replace(current, evict=())
+    if current.evict_deadline is not None:
+        return current if _monotonic() < current.evict_deadline else dataclasses.replace(current, evict=())
+    if current.evict_expires_at is not None:
+        return current if _utcnow() < current.evict_expires_at else dataclasses.replace(current, evict=())
     return dataclasses.replace(current, evict=())
 
 

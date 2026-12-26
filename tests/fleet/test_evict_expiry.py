@@ -39,13 +39,15 @@ class EvictExpiry(unittest.TestCase):
         self.old.write_bytes(b"x" * 10)
         self.held.entries = [old]
         self.now = NOW
+        self.monotonic = 100.0
         self.enterContext(mock.patch.object(runner, "_utcnow", lambda: self.now))
+        self.enterContext(mock.patch.object(runner, "_monotonic", lambda: self.monotonic))
         self.enterContext(mock.patch.object(runner, "_fetch_all", return_value=[]))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
-    def plan(self, expiry=FRESH, evict=(OLD_ROOT,)):
-        return Plan(10, 10, (WANTED,), evict, expiry)
+    def plan(self, expiry=FRESH, evict=(OLD_ROOT,), deadline=None):
+        return Plan(10, 10, (WANTED,), evict, expiry, deadline)
 
     def kept_after(self, current, **options):
         runner._apply(10, current, self.fleet, self.held, runner.Session(self.fleet), **options)
@@ -73,6 +75,27 @@ class EvictExpiry(unittest.TestCase):
 
         with mock.patch.object(runner, "_demote_unverified", demote):
             self.assertTrue(self.kept_after(self.plan()))
+
+    def test_a_monotonic_deadline_evicts_even_with_the_wall_clock_an_hour_ahead(self):
+        self.now = FRESH + timedelta(hours=1)
+        self.assertFalse(self.kept_after(self.plan(deadline=self.monotonic + 600)))
+
+    def test_a_monotonic_deadline_stops_even_with_the_wall_clock_an_hour_behind(self):
+        self.now = FRESH - timedelta(hours=1)
+        self.monotonic = self.monotonic + 600
+        self.assertTrue(self.kept_after(self.plan(deadline=self.monotonic)))
+
+    def test_a_check_that_crosses_the_monotonic_deadline_deletes_nothing(self):
+        deadline = self.monotonic + 30
+
+        def demote(*_):
+            self.monotonic = deadline
+
+        with mock.patch.object(runner, "_demote_unverified", demote):
+            self.assertTrue(self.kept_after(self.plan(deadline=deadline)))
+
+    def test_a_plan_with_a_monotonic_deadline_applied_again_deletes_nothing(self):
+        self.assertTrue(self.kept_after(self.plan(deadline=self.monotonic + 600), fetched=False))
 
     def test_a_stalled_download_still_goes_without_the_plan_naming_it(self):
         self.held.entries = [

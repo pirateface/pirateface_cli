@@ -11,7 +11,7 @@ import libtorrent as lt
 from pirateface._internal.folders import repo_folder
 from pirateface._internal.skip import is_skipped_dir, is_skipped_path
 from pirateface.config import SEEDS
-from pirateface.listing import listing_problems, unsafe_path
+from pirateface.listing import collisions, listing_problems, unsafe_path
 
 HF_HUB = ("models--", "datasets--", "spaces--")
 
@@ -116,6 +116,7 @@ def unportable(paths):
             prefix = "/".join(parts[: i + 1])
             if seen.setdefault(prefix.casefold(), prefix) != prefix:
                 problems.append(f"{prefix} and {seen[prefix.casefold()]}: names differ only in case")
+    problems.extend(collisions(paths))
     return list(dict.fromkeys(problems))
 
 

@@ -63,6 +63,9 @@ def seed_model(data, save_dir, v1, verified=False, label=None, report=True):
         print(f"    Skipped: {NEEDS_QBITTORRENT}.")
         return _layers("hybrid v1+v2", "skipped", None, 0, 0, report)
     model = qbt.find(v1)
+    if not verified and model is not None and model.get("progress") != 1:
+        print("    Skipped: the model torrent is still downloading; run `pf seed --update-per-file` once complete.")
+        return _layers("hybrid v1+v2", "skipped", "pf seed --update-per-file", 0, 0, report)
     verified = verified or bool(model and model.get("progress") == 1)
     adder = Adder(qbt, mine=seeding_tracker())
     adder.add_files(found, v1, verified, label)

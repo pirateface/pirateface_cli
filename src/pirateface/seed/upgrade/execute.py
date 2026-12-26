@@ -7,7 +7,7 @@ from pirateface import ui
 from pirateface.client import api
 from pirateface.client.files import Unsafe, files_in
 from pirateface.config import API
-from pirateface.seed import hybrid, package, user
+from pirateface.seed import clients, hybrid, package, user
 from pirateface.seed.per_file.command import seed_model
 from pirateface.seed.user import SeedError
 
@@ -99,6 +99,9 @@ def upgrade_mine():
 
 def switch(qbt, t, status, trackers):
     """Add the replacement on t's files (unless there already), then drop t. False if it can't be done safely."""
+    if t.get("progress") is not None and t.get("progress") != 1:
+        print(f"    Skipped {t['name']}: existing torrent is not complete")
+        return False
     new = status.get("supersededBy")
     if not isinstance(new, str) or not _INFOHASH.fullmatch(new):
         print(f"    Skipped {t['name']}: invalid replacement infohash")
@@ -109,7 +112,16 @@ def switch(qbt, t, status, trackers):
     if new.casefold() in existing or (len(new) == 64 and new[:40].casefold() in existing):
         print(f"    Skipped {t['name']}: replacement matches existing torrent")
         return False
-    if not qbt.has(new):
+    if qbt.has(new):
+        existing_new = qbt.find(new)
+        if (
+            isinstance(existing_new, dict)
+            and existing_new.get("progress") is not None
+            and existing_new.get("progress") != 1
+        ):
+            print(f"    Skipped {t['name']}: replacement torrent is not complete; kept existing torrent")
+            return False
+    else:
         data = api.download(f"/api/torrents/{new}.torrent")
         if not data:
             print(f"    Skipped {t['name']}: get its replacement at {API}/{status.get('repo')}")
@@ -124,7 +136,21 @@ def switch(qbt, t, status, trackers):
         if name != t["name"] or new.casefold() not in {h.casefold() for h in (v1, v2) if h}:
             print(f"    Skipped {t['name']}: get its replacement at {API}/{status.get('repo')}")
             return False
-        qbt.add(tracked, t["save_path"])
+        try:
+            recheck = qbt.add_paused_and_recheck(tracked, t["save_path"], v1)
+        except clients.AlreadyPresent:
+            existing_new = qbt.find(new)
+            if not qbt.has(new) or (
+                isinstance(existing_new, dict)
+                and existing_new.get("progress") is not None
+                and existing_new.get("progress") != 1
+            ):
+                print(f"    Skipped {t['name']}: replacement is not seeding; kept existing torrent")
+                return False
+        else:
+            if recheck != clients.RecheckStatus.SEEDING:
+                print(f"    Skipped {t['name']}: replacement recheck was below 100%; kept existing torrent")
+                return False
     qbt.remove(t["hash"])
     return True
 
@@ -137,10 +163,17 @@ def switch_all():
     trackers = api.trackers(user.load_key())
     switched = skipped = 0
     for t in qbt.torrents():
-        status = replacement(qbt, t)
-        if status and switch(qbt, t, status, trackers):
+        try:
+            status = replacement(qbt, t)
+            if not status:
+                continue
+            ok = switch(qbt, t, status, trackers)
+        except Exception as e:
+            print(f"    Skipped {t.get('name') or t.get('hash', '')[:8]}: {e}")
+            ok = False
+        if ok:
             switched += 1
-        elif status:
+        else:
             skipped += 1
     nxt = "pf seed --update-per-file" if switched else None
     ui.layer_block([("model", f"{switched} switched, {skipped} skipped")], nxt)

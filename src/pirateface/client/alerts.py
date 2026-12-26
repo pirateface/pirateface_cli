@@ -3,6 +3,7 @@
 One process-wide pump thread is the only reader of libtorrent's alerts; the waiters pair a call with the
 alert it proves. Split from torrent.py so the alert stream stays apart from the handle bookkeeping."""
 
+import contextlib
 import sys
 import threading
 import time
@@ -30,31 +31,34 @@ _dht_puts = {}  # (public key, salt) -> (seq, nodes stored)
 
 LISTEN_RETRIES = 200  # programs hold ports in blocks of a hundred, and each retry gets the next port or so
 
-_pump_stop = threading.Event()
+_pump_stop = None
 _pump_thread = None
 
 
 def start_pump(session, debug):
-    global _pump_thread
-    _pump_thread = threading.Thread(target=_pump, args=(session, debug), daemon=True)
+    global _pump_stop, _pump_thread
+    stop = threading.Event()
+    _pump_stop = stop
+    _pump_thread = threading.Thread(target=_pump, args=(session, debug, stop), daemon=True)
     _pump_thread.start()
 
 
 def stop_pump(timeout=3):
     """Stop the pump thread, so the session can be destroyed in the main thread at exit."""
-    global _pump_thread
-    _pump_stop.set()
-    if _pump_thread is not None:
-        _pump_thread.join(timeout)
-    _pump_thread = None
-    _pump_stop.clear()
+    global _pump_stop, _pump_thread
+    stop, thread = _pump_stop, _pump_thread
+    _pump_stop = _pump_thread = None
+    if stop is not None:
+        stop.set()  # never cleared: if join() times out, the old pump thread still sees stop set
+    if thread is not None:
+        thread.join(timeout)
 
 
-def _pump(session, debug):
+def _pump(session, debug, stop):
     """The only reader of libtorrent's alerts."""
     global _hash_requests
     retries = 0
-    while not _pump_stop.is_set():
+    while not stop.is_set():
         session.wait_for_alert(500)
         popped = session.pop_alerts()
         # Windows picks a free TCP port, but another program can have the UDP port of that number to itself. libtorrent
@@ -63,23 +67,24 @@ def _pump(session, debug):
             retries += 1
             session.reopen_network_sockets(0)
         for a in popped:
-            if isinstance(a, lt.cache_flushed_alert):
-                with _flush:
-                    key = _key(a.handle)
-                    _flush_done[key] = _flush_done.get(key, 0) + 1
-                    _flush.notify_all()
-            if isinstance(a, lt.save_resume_data_alert):
-                with _resume_cv:
-                    _resume[_key(a.handle)] = lt.bencode(a.resume_data)
-                    _resume_cv.notify_all()
-            if isinstance(a, lt.session_stats_alert):
-                _hash_requests = a.values["ses.num_outgoing_hash_request"]
-            if isinstance(a, (lt.dht_bootstrap_alert, lt.dht_mutable_item_alert, lt.dht_put_alert)):
-                _dht_alert(a)
-            if debug:
-                msg = a.message()
-                if not any(k in msg or k in type(a).__name__ for k in _NOISY):
-                    print(f"[lt] {msg[:220]}", file=sys.stderr, flush=True)
+            with contextlib.suppress(Exception):
+                if isinstance(a, lt.cache_flushed_alert):
+                    with _flush:
+                        key = _key(a.handle)
+                        _flush_done[key] = _flush_done.get(key, 0) + 1
+                        _flush.notify_all()
+                if isinstance(a, lt.save_resume_data_alert):
+                    with _resume_cv:
+                        _resume[_key(a.handle)] = lt.bencode(a.resume_data)
+                        _resume_cv.notify_all()
+                if isinstance(a, lt.session_stats_alert):
+                    _hash_requests = a.values.get("ses.num_outgoing_hash_request", _hash_requests)
+                if isinstance(a, (lt.dht_bootstrap_alert, lt.dht_mutable_item_alert, lt.dht_put_alert)):
+                    _dht_alert(a)
+                if debug:
+                    msg = a.message()
+                    if not any(k in msg or k in type(a).__name__ for k in _NOISY):
+                        print(f"[lt] {msg[:220]}", file=sys.stderr, flush=True)
 
 
 def _key(handle):
@@ -92,11 +97,15 @@ def _key(handle):
 
 def flush_to_disk(h, timeout=30):
     key = _key(h)
-    with _flush_one_at_a_time, _flush:
-        before = _flush_done.get(key, 0)
+    with _flush_one_at_a_time:
+        with _flush:
+            before = _flush_done.get(key, 0)
+        # Call flush_cache() outside _flush: on hash_trees.Handle it acquires handle.lock, while another thread
+        # holding handle.lock may wait on _pump (which needs _flush for cache_flushed_alert).
         h.flush_cache()
-        if not _flush.wait_for(lambda: _flush_done.get(key, 0) > before, timeout):
-            raise TimeoutError("libtorrent didn't confirm the file was written to disk")
+        with _flush:
+            if not _flush.wait_for(lambda: _flush_done.get(key, 0) > before, timeout):
+                raise TimeoutError("libtorrent didn't confirm the file was written to disk")
 
 
 def resume_data(h, timeout=10, flags=0):

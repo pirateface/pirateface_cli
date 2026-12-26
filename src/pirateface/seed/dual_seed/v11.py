@@ -130,8 +130,8 @@ def _pad_files(data):
         if b"p" in entry.get(b"attr", b""):
             bep47_count += 1
             continue
-        raw_path = entry.get(b"path")
-        if not isinstance(raw_path, list) or not raw_path:
+        raw_path = entry.get(b"path.utf-8") if b"path.utf-8" in entry else entry.get(b"path")
+        if not isinstance(raw_path, list) or not raw_path or not all(isinstance(part, bytes) for part in raw_path):
             continue
         try:
             parts = [part.decode() for part in raw_path]

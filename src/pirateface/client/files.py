@@ -83,31 +83,42 @@ def _torrent_and_info(data):
     return torrent, torrent[b"info"]
 
 
-def _torrent_name(info):
+def _torrent_names(info):
+    """(effective name, raw name): libtorrent and most clients prefer name.utf-8 over name, so both are validated."""
     raw_name = info.get(b"name")
     if not isinstance(raw_name, bytes):
         raise Unsafe("the torrent's name is missing or not bytes")
     try:
-        return raw_name.decode()
+        name = raw_name.decode()
     except UnicodeDecodeError as e:
         raise Unsafe(f"the torrent's name is not UTF-8: {raw_name[:80]!r}") from e
+    if b"name.utf-8" not in info:
+        return name, name
+    raw_utf8 = info.get(b"name.utf-8")
+    if not isinstance(raw_utf8, bytes):
+        raise Unsafe("the torrent's name.utf-8 is not bytes")
+    try:
+        utf8_name = raw_utf8.decode()
+    except UnicodeDecodeError as e:
+        raise Unsafe(f"the torrent's name.utf-8 is not UTF-8: {raw_utf8[:80]!r}") from e
+    return utf8_name, name
 
 
 def _is_length(value):
     return type(value) is int and value >= 0
 
 
-def _single_file(name, info):
-    """(path, size) of the one file of a torrent without a file list."""
+def _single_file(name, raw_name, info):
+    """(effective path, raw path, size) of the one file of a torrent without a file list."""
     length = info.get(b"length")
     if not _is_length(length):
         raise Unsafe(f"{name}: the torrent has no file list this client can read")  # BEP 52 v2 only or malformed
-    return name, length
+    return name, raw_name, length
 
 
-def _path_parts(name, f):
+def _path_parts(name, f, key=b"path"):
     """The decoded path components of one entry of the torrent's file list."""
-    raw_path = f.get(b"path")
+    raw_path = f.get(key)
     if not isinstance(raw_path, list) or not all(isinstance(part, bytes) for part in raw_path):
         raise Unsafe(f"{name}: a file in the torrent has a malformed path")
     try:
@@ -120,7 +131,7 @@ def _path_parts(name, f):
 
 
 def _listed_file(name, f):
-    """(path, size) of one entry of the torrent's file list, or None for a pad file."""
+    """(effective path, raw path, size) of one entry of the torrent's file list, or None for a pad file."""
     if not isinstance(f, dict):
         raise Unsafe(f"{name}: a file entry in the torrent is malformed")
     attr = f.get(b"attr", b"")
@@ -128,17 +139,18 @@ def _listed_file(name, f):
         raise Unsafe(f"{name}: a file entry has invalid attributes")
     if b"p" in attr:
         return None
-    parts = _path_parts(name, f)
-    if parts[0] == PAD_DIR:
+    raw_parts = _path_parts(name, f, b"path")
+    eff_parts = _path_parts(name, f, b"path.utf-8") if b"path.utf-8" in f else raw_parts
+    if eff_parts[0] == PAD_DIR and raw_parts[0] == PAD_DIR:
         return None  # a pad folder written out by hand, without attr=p to say so
     length = 0 if b"l" in attr and b"length" not in f else f.get(b"length")
     if not _is_length(length):
         raise Unsafe(f"{name}: a file in the torrent has a malformed length")
-    return "/".join(parts), length
+    return "/".join(eff_parts), "/".join(raw_parts), length
 
 
 def _listed_files(name, info):
-    """(path, size) of each file in the torrent's file list, pad files left out."""
+    """(effective path, raw path, size) of each file in the torrent's file list, pad files left out."""
     raw_files = info.get(b"files")
     if not isinstance(raw_files, list):
         raise Unsafe(f"{name}: the torrent's file list is malformed")
@@ -157,10 +169,17 @@ def files_in(data):
     the third element is None.
     """
     torrent, info = _torrent_and_info(data)
-    name = _torrent_name(info)
+    name, raw_name = _torrent_names(info)
     single = b"files" not in info
-    entries = [_single_file(name, info)] if single else _listed_files(name, info)
-    why = unsafe_path(name) or next(iter(info_problems(info, [p for p, _ in entries])), None)
+    entries = [_single_file(name, raw_name, info)] if single else _listed_files(name, info)
+    eff_paths = [p for p, _, _ in entries]
+    raw_paths = [rp for _, rp, _ in entries]
+    why = (
+        unsafe_path(name)
+        or (unsafe_path(raw_name) if raw_name != name else None)
+        or next(iter(info_problems(info, eff_paths)), None)
+        or (next(iter(info_problems(info, raw_paths)), None) if raw_paths != eff_paths else None)
+    )
     if why:
         raise Unsafe(f"{name}: refusing {why}")
-    return [(p, size, web_seed_url(torrent, name if single else f"{name}/{p}")) for p, size in entries]
+    return [(p, size, web_seed_url(torrent, name if single else f"{name}/{p}")) for p, _, size in entries]

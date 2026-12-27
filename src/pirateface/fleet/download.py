@@ -344,7 +344,8 @@ def fetch_model(model, files, fleet_dir, handles, sharing, started=lambda name, 
 
 def _fetch_files(model, files, fleet_dir, handles, h, created, reconnect, sharing, started):
     """fetch_model, once the torrent is open."""
-    if reconnect and not h.status().has_metadata:  # a magnet needs peers to get the file list first
+    had_metadata = h.status().has_metadata
+    if reconnect and not had_metadata:  # a magnet needs peers to get the file list first
         yield from _in_background(hash_trees.look_for_peers, h, [])
     yield from _wait_for_metadata(model, h, created, handles)
     ti = h.torrent_file()
@@ -358,7 +359,9 @@ def _fetch_files(model, files, fleet_dir, handles, h, created, reconnect, sharin
         try:
             indices, total, wanted = _prioritise(model, h, ti, pairs)
             # With no files selected the torrent looked finished, even to peers that just sent its metadata.
-            if not reconnect:
+            # A newly added .torrent is still finding peers: reconnect only reused handles and magnets that just
+            # received their metadata, so a fresh handle is not torn down mid-handshake.
+            if not reconnect and (not created or not had_metadata):
                 # Peers can leave during a startup lookup or just after sending a new magnet's file list.
                 status = h.status(0)
                 reconnect = (
@@ -376,14 +379,17 @@ def _fetch_files(model, files, fleet_dir, handles, h, created, reconnect, sharin
                 deadline_seconds=DEADLINE_SECONDS,
                 sharing=sharing,
             )
-        except GeneratorExit:  # the caller stops it here
-            wanted.clear()  # cancel a queued reconnect before it can restore this selection
-            _stop_wanting(h, ti)
-            raise
-        except (RuntimeError, OSError) as e:
+        except (RuntimeError, TimeoutError) as e:
             # A stall or an error mid-download: whatever is already whole stays on disk and is recorded, so
             # the next attempt re-checks it instead of starting over.
             raise _stall_error(model, fleet_dir, h, ti, pairs, e) from e
+        except hash_trees.ReopenError:
+            wanted.clear()  # cancel a queued reconnect before it can restore this selection
+            raise
+        except BaseException:  # the caller stops it here, or a disk or pipe error ends the fetch
+            wanted.clear()  # cancel a queued reconnect before it can restore this selection
+            _stop_wanting(h, ti)
+            raise
         yield from _in_background(alerts.flush_to_disk, h)
         whole = True
     finally:

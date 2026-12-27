@@ -43,15 +43,14 @@ def _rows(answer):
     return rows
 
 
-def run(args, *, fetch=None):
+def run(args):
     """Print the allowance and return 0, or report why it could not be read and return 1. Nothing is leased,
     no worker starts and Hugging Face is never contacted."""
     key = read_key()
     if not key:
         ui.note("error", f"no Pirate Face key; save one from {API}/settings or set PIRATEFACE_KEY", stream=sys.stderr)
         return 1
-    fetch = api.work_allowance if fetch is None else fetch
-    answer = fetch(key)
+    answer = api.work_allowance(key)
     if not isinstance(answer, dict):
         ui.note(
             "error",

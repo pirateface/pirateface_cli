@@ -12,27 +12,48 @@ from pirateface.client.torrent.session import _get_session, apply_torrent_flags
 from pirateface.config import MIN_FILE_BYTES
 
 
-def _shared(listed, model_ti):
+def shared_upload(listed, model_ti):
     """True when another listed upload also has the file: otherwise the model's swarm has every peer."""
-    own = {str(model_ti.info_hashes().v1), str(model_ti.info_hashes().v2)}
-    return any(s.get("infohash") not in own for s in listed.get("siblings") or ())
+    if not isinstance(listed, dict):
+        return False
+    siblings = listed.get("siblings") or ()
+    if not isinstance(siblings, (list, tuple)):
+        return False
+    hashes = model_ti.info_hashes()
+    own = {str(h).casefold() for h in (hashes.v1, hashes.v2) if h}
+    return any(
+        isinstance(s, dict) and isinstance(ih := s.get("infohash"), str) and ih and ih.casefold() not in own
+        for s in siblings
+    )
+
+
+def single_file_torrent(listed, root, size):
+    """(torrent_info, file index) of the listed per-file torrent when it describes exactly that file, or None."""
+    if not isinstance(listed, dict):
+        return None
+    torrent_url = listed.get("torrent")
+    if not isinstance(torrent_url, str) or not torrent_url:
+        return None
+    data = api.download(torrent_url)
+    if not data:
+        return None
+    ti = lt.torrent_info(data)
+    fs = ti.files()
+    if any(fs.file_flags(i) & fs.flag_symlink for i in range(fs.num_files())):
+        return None
+    real = real_files(fs)
+    if len(real) != 1 or str(fs.root(real[0])).casefold() != str(root).casefold() or fs.file_size(real[0]) != size:
+        return None
+    return ti, real[0]
 
 
 def _torrent(root, size, model_ti):
     """The file's per-file torrent and its file index, or None when the site does not list exactly this file
     or no other upload has it."""
     listed = api.file_root(root)
-    if not listed or not _shared(listed, model_ti):
+    if not listed or not shared_upload(listed, model_ti):
         return None
-    data = api.download(listed["torrent"])
-    if not data:
-        return None
-    ti = lt.torrent_info(data)
-    fs = ti.files()
-    real = real_files(fs)
-    if len(real) != 1 or str(fs.root(real[0])) != root or fs.file_size(real[0]) != size:
-        return None
-    return ti, real[0]
+    return single_file_torrent(listed, root, size)
 
 
 def _wait(h, i, size, label, stall_timeout):

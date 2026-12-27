@@ -21,31 +21,28 @@ _HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEX40_OR_64 = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
+def _active(entries, value_of, pattern):
+    """The values for the beat: deduplicated, lowercased, only well-formed matches of pattern, at most MAX_ACTIVE_INFOHASHES."""
+    values, seen = [], set()
+    for entry in entries:
+        value = str(value_of(entry)).strip().lower()
+        if pattern.fullmatch(value) and value not in seen:
+            seen.add(value)
+            values.append(value)
+            if len(values) == MAX_ACTIVE_INFOHASHES:
+                break
+    return values
+
+
 def _active_file_roots(entries):
     """The held files' file roots for the beat: deduplicated, lowercased, only well-formed file roots, at most MAX_ACTIVE_INFOHASHES of them. Accepts 40-hex v1 file roots and 64-hex file roots (the backend matches both fr.root 64-hex and fr.infohash 40-hex). Falls back to the infohash, as held_roots() does, when an entry carried no file root."""
-    roots, seen = [], set()
-    for entry in entries:
-        root = str(entry.file_root or entry.infohash).strip().lower()
-        if _HEX40_OR_64.fullmatch(root) and root not in seen:
-            seen.add(root)
-            roots.append(root)
-            if len(roots) == MAX_ACTIVE_INFOHASHES:
-                break
-    return roots
+    return _active(entries, lambda entry: entry.file_root or entry.infohash, _HEX40_OR_64)
 
 
 def _active_infohashes(entries):
     """The held torrents' infohashes for the beat: deduplicated, lowercased, only well-formed 40-character
     v1 infohashes, at most MAX_ACTIVE_INFOHASHES of them."""
-    active, seen = [], set()
-    for entry in entries:
-        infohash = str(entry.infohash).strip().lower()
-        if _HEX40.fullmatch(infohash) and infohash not in seen:
-            seen.add(infohash)
-            active.append(infohash)
-            if len(active) == MAX_ACTIVE_INFOHASHES:
-                break
-    return active
+    return _active(entries, lambda entry: entry.infohash, _HEX40)
 
 
 def _clamp01(value):

@@ -185,23 +185,20 @@ class QBittorrent(InfohashLookup):
             None,
         )
 
-    def _start(self, torrent_hash):
+    def _start_stop(self, torrent_hash, path, old_path):
+        """Start or stop a torrent, falling back to old_path on 404: qBittorrent 5.0 (WebAPI 2.11) renamed both."""
         try:
-            self.call("torrents/start", {"hashes": torrent_hash})
+            self.call(path, {"hashes": torrent_hash})
         except urllib.error.HTTPError as error:
-            # torrents/start replaced torrents/resume in qBittorrent 5.0 (WebAPI 2.11); 404 means the older build.
             if error.code != 404:
                 raise
-            self.call("torrents/resume", {"hashes": torrent_hash})
+            self.call(old_path, {"hashes": torrent_hash})
+
+    def _start(self, torrent_hash):
+        self._start_stop(torrent_hash, "torrents/start", "torrents/resume")
 
     def stop(self, torrent_hash):
-        try:
-            self.call("torrents/stop", {"hashes": torrent_hash})
-        except urllib.error.HTTPError as error:
-            # torrents/stop replaced torrents/pause in qBittorrent 5.0 (WebAPI 2.11); 404 means the older build.
-            if error.code != 404:
-                raise
-            self.call("torrents/pause", {"hashes": torrent_hash})
+        self._start_stop(torrent_hash, "torrents/stop", "torrents/pause")
 
     def revive(self, v1):
         """Recheck and resume a torrent left in missingFiles or error, e.g. after its files were relinked

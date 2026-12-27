@@ -37,17 +37,17 @@ class SharedTests(unittest.TestCase):
     """A sibling is another upload only when it is neither the model's v1 nor its v2 infohash."""
 
     def test_own_v1_sibling_is_not_shared(self):
-        self.assertFalse(per_file._shared({"siblings": [{"infohash": V1}]}, _model_ti()))
+        self.assertFalse(per_file.shared_upload({"siblings": [{"infohash": V1}]}, _model_ti()))
 
     def test_own_v2_sibling_is_not_shared(self):
-        self.assertFalse(per_file._shared({"siblings": [{"infohash": V2}]}, _model_ti()))
+        self.assertFalse(per_file.shared_upload({"siblings": [{"infohash": V2}]}, _model_ti()))
 
     def test_other_upload_is_shared(self):
         listed = {"siblings": [{"infohash": V1}, {"infohash": "d" * 40}]}
-        self.assertTrue(per_file._shared(listed, _model_ti()))
+        self.assertTrue(per_file.shared_upload(listed, _model_ti()))
 
     def test_no_siblings_is_not_shared(self):
-        self.assertFalse(per_file._shared({"siblings": None}, _model_ti()))
+        self.assertFalse(per_file.shared_upload({"siblings": None}, _model_ti()))
 
 
 class SyncTests(unittest.TestCase):

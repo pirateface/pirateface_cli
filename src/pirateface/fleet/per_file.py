@@ -10,6 +10,7 @@ from pirateface import ui
 from pirateface.client import api
 from pirateface.client.api import transport as api_transport
 from pirateface.client.files import _file_index, real_files
+from pirateface.client.torrent.per_file import shared_upload, single_file_torrent
 from pirateface.client.torrent.session import _get_session, apply_torrent_flags
 from pirateface.config import MIN_FILE_BYTES
 from pirateface.fleet.resume import forget, prepare
@@ -37,43 +38,10 @@ def _verified(entry, handles):
     return i is not None and h.file_progress(lt.torrent_handle.piece_granularity)[i] == ti.files().file_size(i)
 
 
-def _shared(listed, model_ti):
-    """True when another listed upload also has the file: otherwise the model's torrent reaches every peer."""
-    if not isinstance(listed, dict):
-        return False
-    siblings = listed.get("siblings") or ()
-    if not isinstance(siblings, (list, tuple)):
-        return False
-    hashes = model_ti.info_hashes()
-    own = {str(h).casefold() for h in (hashes.v1, hashes.v2) if h}
-    return any(
-        isinstance(s, dict) and isinstance(ih := s.get("infohash"), str) and ih and ih.casefold() not in own
-        for s in siblings
-    )
-
-
 def _load(listed, entry):
     """The per-file torrent, or None when it does not describe exactly the manifest entry's file."""
-    if not isinstance(listed, dict):
-        return None
-    torrent_url = listed.get("torrent")
-    if not isinstance(torrent_url, str) or not torrent_url:
-        return None
-    data = api.download(torrent_url)
-    if not data:
-        return None
-    ti = lt.torrent_info(data)
-    fs = ti.files()
-    if any(fs.file_flags(i) & fs.flag_symlink for i in range(fs.num_files())):
-        return None
-    real = real_files(fs)
-    if (
-        len(real) != 1
-        or str(fs.root(real[0])).casefold() != entry.file_root.casefold()
-        or fs.file_size(real[0]) != entry.size_bytes
-    ):
-        return None
-    return ti
+    found = single_file_torrent(listed, entry.file_root, entry.size_bytes)
+    return found[0] if found else None
 
 
 def _params(ti, entry, fleet_dir):
@@ -97,7 +65,7 @@ def _join(entry, fleet_dir, model_ti):
     listed = api.file_root(entry.file_root)
     if listed is None and time.monotonic() < api_transport._down_until:
         return None  # the site did not answer: look it up again on the next sync
-    if not listed or not _shared(listed, model_ti):
+    if not listed or not shared_upload(listed, model_ti):
         _not_shared[key] = time.monotonic() + NOT_SHARED_FOR
         return None
     ti = _load(listed, entry)

@@ -29,6 +29,7 @@ from types import SimpleNamespace
 import libtorrent as lt
 
 from pirateface import ui
+from pirateface._internal.atomic import retry_on_permission_error
 from pirateface._internal.key import read_key
 from pirateface.client import api
 from pirateface.client.files import Unsafe, files_in
@@ -410,15 +411,7 @@ class QBittorrentSession:
 
     def delete(self, path):
         """Delete an evicted file. On Windows that fails while qBittorrent still has it open, so try for a moment."""
-        deadline = time.monotonic() + DELETE_SECONDS
-        while True:
-            try:
-                path.unlink()
-                return
-            except PermissionError:
-                if time.monotonic() > deadline:
-                    raise
-            time.sleep(min(0.2, POLL_SECONDS))
+        retry_on_permission_error(path.unlink, DELETE_SECONDS, min(0.2, POLL_SECONDS))
 
     def release(self, infohash):
         torrent = self._find(infohash)

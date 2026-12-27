@@ -10,17 +10,22 @@ from pathlib import Path
 REPLACE_SECONDS = 2
 
 
-def _replace(tmp, dest):
-    """Rename tmp to dest. Windows refuses that while another program has one of them open, as a virus scanner or
-    `pf status` does for a moment: try again for up to REPLACE_SECONDS."""
-    deadline = time.monotonic() + REPLACE_SECONDS
+def retry_on_permission_error(call, seconds, interval):
+    """Return call()'s result, retrying while Windows refuses with PermissionError for up to seconds."""
+    deadline = time.monotonic() + seconds
     while True:
         try:
-            return tmp.replace(dest)
+            return call()
         except PermissionError:
             if time.monotonic() > deadline:
                 raise
-        time.sleep(0.05)
+        time.sleep(interval)
+
+
+def _replace(tmp, dest):
+    """Rename tmp to dest. Windows refuses that while another program has one of them open, as a virus scanner or
+    `pf status` does for a moment: try again for up to REPLACE_SECONDS."""
+    return retry_on_permission_error(lambda: tmp.replace(dest), REPLACE_SECONDS, 0.05)
 
 
 @contextmanager

@@ -25,25 +25,32 @@ LISTEN = _LISTEN_OVERRIDE or ("127.0.0.1:0,[::1]:0" if SWARM_NO_INCOMING else "0
 _TIMEOUT_ERROR = None
 
 
-def _seconds(name, default):
-    """The float seconds in the environment variable name, or its default when the value is not a number.
+def _env(name, default, parse, valid, problem):
+    """The parsed environment variable name, or its default when it is not a value valid() accepts.
 
-    A negative or non-finite value is refused the same way: it would make every wait expire at once.
-    The first refusal is kept in _TIMEOUT_ERROR for pf to report.
+    The first refusal is kept in _TIMEOUT_ERROR for pf to report: an unparseable value never raises.
     """
     global _TIMEOUT_ERROR
     raw = os.environ.get(name)
     if raw is None:
         return default
     try:
-        value = float(raw)
+        value = parse(raw)
     except (TypeError, ValueError):
         value = None
-    if value is None or not (0 < value < float("inf")):
+    if value is None or not valid(value):
         if _TIMEOUT_ERROR is None:
-            _TIMEOUT_ERROR = f"{name}: use a positive number of seconds (got {raw!r})"
+            _TIMEOUT_ERROR = f"{name}: {problem} (got {raw!r})"
         return default
     return value
+
+
+def _seconds(name, default):
+    """The float seconds in the environment variable name, or its default when the value is not a number.
+
+    A negative or non-finite value is refused the same way: it would make every wait expire at once.
+    """
+    return _env(name, default, float, lambda value: 0 < value < float("inf"), "use a positive number of seconds")
 
 
 METADATA_TIMEOUT = _seconds("PF_METADATA_TIMEOUT", 30.0)
@@ -53,23 +60,8 @@ MIN_RATE_BPS = 20 * 1024  # a slower download is stuck; downloads that run at th
 
 
 def _count(name, default):
-    """The whole number >= 0 in the environment variable name, or its default when it is not one.
-
-    Refused the same way as _seconds: kept in _TIMEOUT_ERROR, never raised.
-    """
-    global _TIMEOUT_ERROR
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        value = -1
-    if value < 0:
-        if _TIMEOUT_ERROR is None:
-            _TIMEOUT_ERROR = f"{name}: use a whole number, 0 or more (got {raw!r})"
-        return default
-    return value
+    """The whole number >= 0 in the environment variable name, or its default when it is not one."""
+    return _env(name, default, int, lambda value: value >= 0, "use a whole number, 0 or more")
 
 
 # smart-seed: a planned model whose fetch fails this many times in a row without downloading a byte is parked for

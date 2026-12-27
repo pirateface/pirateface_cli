@@ -7,6 +7,8 @@ import inspect
 import os
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 from pirateface import config, ui
@@ -128,14 +130,25 @@ def _remember_repo(outer):
     return wrapper
 
 
+# repo_id -> (expires_at, is_public). Thread-safe because downloads can run in parallel.
+_PUBLIC_CACHE = {}
+_PUBLIC_CACHE_LOCK = threading.Lock()
+_PUBLIC_TTL = {True: 300, False: 60}
+
+
 def _public(repo_id):
     """Confirm a possibly signed-in download is public before sending its name to the site, even for rescue.
     Ask the Hub anonymously, outside our own transport: a Pirate Face answer is not evidence."""
+    now = time.monotonic()
+    with _PUBLIC_CACHE_LOCK:
+        cached = _PUBLIC_CACHE.get(repo_id)
+        if cached is not None and cached[0] > now:
+            return cached[1]
     try:
         status, model = http.request_json(
             f"{transport.HUB}/api/models/{repo_id}?expand=private&expand=gated", 5, policy=http.NO_REDIRECTS
         )
-        return (
+        public = (
             status == 200
             and isinstance(model, dict)
             and model.get("id") == repo_id
@@ -143,7 +156,10 @@ def _public(repo_id):
             and model.get("gated") is False
         )
     except Exception:
-        return False
+        public = False
+    with _PUBLIC_CACHE_LOCK:
+        _PUBLIC_CACHE[repo_id] = (time.monotonic() + _PUBLIC_TTL[public], public)
+    return public
 
 
 def _accept_terms():
@@ -159,7 +175,11 @@ def _from_torrent(filename, etag, dest):
         # Hook mode runs inside another Python program: never let a mistyped PF_MAX_UPLOAD_RATE raise SystemExit.
         raise torrent.Unavailable(config.SWARM_UPLOAD_RATE_ERROR)
     repo_id = download.repo_id
-    if download.authenticated is not False and not _public(repo_id):
+    if (
+        download.authenticated is not False
+        and repo_id.split("/")[0].lower() != transport.PF_NAMESPACE
+        and not _public(repo_id)
+    ):
         return False
     if config.flag("PF_HF_FIRST"):
         log(f"{ui.printable(filename)}: Hugging Face failed; trying the swarm")

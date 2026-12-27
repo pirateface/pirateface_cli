@@ -139,18 +139,16 @@ def _wrap(http):
 
         def handle_request(self, request):
             # Missing or unreachable is indistinguishable from private on a signed-in or custom Hub.
-            # Don't ask even for the pirateface namespace until we know this request is anonymous.
+            # Anonymous requests are answered for any repo; signed-in ones only for the pirateface namespace.
             download = DOWNLOAD.get()
-            if authenticated(request.headers):
-                if download is not None:
-                    download.authenticated = True  # a credential may come from the HTTP client itself
-                return self.inner.handle_request(request)
+            signed = authenticated(request.headers)
+            if signed and download is not None:
+                download.authenticated = True  # a credential may come from the HTTP client itself
             if (
                 not hub_read(request)
                 or request.extensions.get("pirateface_skip")
                 or constants.ENDPOINT != HUB
                 or constants.HF_HUB_OFFLINE
-                or (download is not None and download.authenticated)
             ):
                 return self.inner.handle_request(request)
             # httpx2's .path is already decoded. Keep escapes until after matching the path segments.
@@ -160,6 +158,8 @@ def _wrap(http):
                 answered := self._answer(request, raw_path, api.pf_only, PF_NAMESPACE)
             ):
                 return answered
+            if signed or (download is not None and download.authenticated):
+                return self.inner.handle_request(request)
             try:
                 response = self.inner.handle_request(request)
             except httpx2.TransportError:
@@ -178,7 +178,8 @@ def _wrap(http):
             return response
 
         def _answer(self, request, raw_path, find, namespace=None):
-            if authenticated(request.headers):  # credentials added by the inner transport
+            if namespace != PF_NAMESPACE and authenticated(request.headers):
+                # Credentials added by the inner transport; the pirateface namespace still answers.
                 return None
             for pattern, answer, repo, rest in _requests_in(raw_path, namespace):
                 found = _look_up(find, repo)

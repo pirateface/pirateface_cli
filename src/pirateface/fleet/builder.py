@@ -59,8 +59,14 @@ class _Keeper(keep.Keeper):
         staged, free, disk = self.room()
         folders = [store.torrent_dir(self.fleet_dir, ih) for ih in store.built_here(self.fleet_dir, self.held.entries)]
         folders.append(self.fleet_dir / store.STAGE)
-        files = [path for folder in folders for path in folder.rglob("*") if path.is_file()]
-        share = int(self.budget * BUILD_SHARE) - sum(map(store.allocated_bytes, files))
+        used = 0
+        for folder in folders:
+            for path in folder.rglob("*"):
+                if path.is_symlink() or not path.is_file():
+                    continue
+                with contextlib.suppress(OSError):
+                    used += store.allocated_bytes(path)
+        share = int(self.budget * BUILD_SHARE) - used
         return staged, min(share, free, disk) + staged
 
     def prepare(self, torrent_name, files, done, partial):
@@ -134,11 +140,16 @@ class Builder:
         """Ask for a job. A stop meanwhile still waits briefly for the answer: only it names the lease to give back."""
 
         def ask():
-            answers.append(site.request(*request))
-            if answers[0][0] == 200:
-                self.leased = answers[0][1]
+            try:
+                answer = site.request(*request)
+            except BaseException as e:
+                errors.append(e)
+                return
+            answers.append(answer)
+            if answer[0] == 200:
+                self.leased = answer[1]
 
-        answers = []
+        answers, errors = [], []
         asking = threading.Thread(target=ask, daemon=True)
         asking.start()
         try:
@@ -146,6 +157,8 @@ class Builder:
         except KeyboardInterrupt:
             asking.join(EXIT_SECONDS)
             raise
+        if errors:
+            raise errors[0]
         return answers[0]
 
     def _post_briefly(self, path, key, body, timeout):
@@ -163,7 +176,7 @@ class Builder:
     def reserve(self):
         """Bytes new downloads must leave free for builds: none once no model was kept for a while."""
         staged, space = self.keeper.space()
-        return space - staged if time.monotonic() < self.hold_until and space > api.MAX_TORRENT_BYTES else 0
+        return max(space - staged, 0) if time.monotonic() < self.hold_until and space > api.MAX_TORRENT_BYTES else 0
 
     def wait(self, seconds):
         """Take jobs until the next plan check is due. A build that is running is finished first."""

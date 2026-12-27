@@ -29,6 +29,8 @@ def _verified(entry, handles):
     if h is None or not h.status().has_metadata:
         return False
     ti = h.torrent_file()
+    if ti is None:
+        return False
     i = _file_index(ti, entry.path)
     if i is None:  # a torrent of one file in a folder keeps the folder in the name
         i = _file_index(ti, f"{ti.name()}/{entry.path}")
@@ -37,19 +39,39 @@ def _verified(entry, handles):
 
 def _shared(listed, model_ti):
     """True when another listed upload also has the file: otherwise the model's torrent reaches every peer."""
-    own = {str(model_ti.info_hashes().v1), str(model_ti.info_hashes().v2)}
-    return any(s.get("infohash") not in own for s in listed.get("siblings") or ())
+    if not isinstance(listed, dict):
+        return False
+    siblings = listed.get("siblings") or ()
+    if not isinstance(siblings, (list, tuple)):
+        return False
+    hashes = model_ti.info_hashes()
+    own = {str(h).casefold() for h in (hashes.v1, hashes.v2) if h}
+    return any(
+        isinstance(s, dict) and isinstance(ih := s.get("infohash"), str) and ih and ih.casefold() not in own
+        for s in siblings
+    )
 
 
 def _load(listed, entry):
     """The per-file torrent, or None when it does not describe exactly the manifest entry's file."""
-    data = api.download(listed["torrent"])
+    if not isinstance(listed, dict):
+        return None
+    torrent_url = listed.get("torrent")
+    if not isinstance(torrent_url, str) or not torrent_url:
+        return None
+    data = api.download(torrent_url)
     if not data:
         return None
     ti = lt.torrent_info(data)
     fs = ti.files()
+    if any(fs.file_flags(i) & fs.flag_symlink for i in range(fs.num_files())):
+        return None
     real = real_files(fs)
-    if len(real) != 1 or str(fs.root(real[0])) != entry.file_root or fs.file_size(real[0]) != entry.size_bytes:
+    if (
+        len(real) != 1
+        or str(fs.root(real[0])).casefold() != entry.file_root.casefold()
+        or fs.file_size(real[0]) != entry.size_bytes
+    ):
         return None
     return ti
 
@@ -67,6 +89,8 @@ def _params(ti, entry, fleet_dir):
 
 
 def _join(entry, fleet_dir, model_ti):
+    if model_ti is None:
+        return None
     key = (entry.infohash, entry.path)  # per entry: whether another upload has the file depends on the model's own
     if time.monotonic() < _not_shared.get(key, 0):
         return None

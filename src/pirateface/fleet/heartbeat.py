@@ -156,6 +156,7 @@ def send(budget_bytes, entries, live=None, node_id=None, name=None):
         with request(f"{API}/api/smart-seed/heartbeat", TIMEOUT, method="POST", headers=headers, data=body) as answer:
             answer.read()
     except urllib.error.HTTPError as error:
+        error.close()
         if _last_refused_status != error.code:
             _last_refused_status = error.code
             print(

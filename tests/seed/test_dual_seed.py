@@ -21,7 +21,7 @@ import libtorrent as lt
 
 from pirateface import cli, ui
 from pirateface._internal import key as key_store
-from pirateface.client import api
+from pirateface.client import api, torrent
 from pirateface.client.api import endpoints as api_endpoints
 from pirateface.client.api import transport as api_transport
 from pirateface.seed import clients, dual_seed, hybrid, package, user
@@ -147,6 +147,38 @@ def _run_captured(*args, **kwargs):
     ):
         dual_seed.run(*args, **kwargs)
     return buf.getvalue(), blocks
+
+
+class PadFilesValidation(unittest.TestCase):
+    def _bencoded(self, entry):
+        return lt.bencode({b"info": {b"files": [entry]}})
+
+    def test_missing_length_is_refused(self):
+        raw = self._bencoded({b"path": [b".pad", b"missing"]})
+        with self.assertRaisesRegex(torrent.Unsafe, r"\.pad/missing: missing or invalid pad file length"):
+            v11._pad_files(raw)
+
+    def test_non_integer_length_is_refused(self):
+        raw = self._bencoded({b"length": b"123", b"path": [b".pad", b"text"]})
+        with self.assertRaisesRegex(torrent.Unsafe, r"\.pad/text: missing or invalid pad file length"):
+            v11._pad_files(raw)
+
+    def test_bool_length_is_refused(self):
+        info = {b"files": [{b"length": True, b"path": [b".pad", b"flag"]}]}
+        with (
+            mock.patch.object(v11.lt, "bdecode", return_value={b"info": info}),
+            self.assertRaisesRegex(torrent.Unsafe, r"\.pad/flag: missing or invalid pad file length"),
+        ):
+            v11._pad_files(b"unused")
+
+    def test_negative_length_is_refused(self):
+        raw = self._bencoded({b"length": -1, b"path": [b".pad", b"negative"]})
+        with self.assertRaisesRegex(torrent.Unsafe, r"\.pad/negative: negative pad file length"):
+            v11._pad_files(raw)
+
+    def test_valid_length_is_materialized(self):
+        raw = self._bencoded({b"length": 123, b"path": [b".pad", b"valid"]})
+        self.assertEqual(v11._pad_files(raw), (0, [(".pad/valid", 123)]))
 
 
 class DualSeedTests(unittest.TestCase):

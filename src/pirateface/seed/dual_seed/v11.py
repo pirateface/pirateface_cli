@@ -139,9 +139,12 @@ def _pad_files(data):
         rel = "/".join(parts)
         if why := unsafe_path(rel, windows=windows):
             raise torrent.Unsafe(why)
-        size = int(entry[b"length"])
-        if size < 0:
+        raw_length = entry.get(b"length")
+        if type(raw_length) is not int:
+            raise torrent.Unsafe(f"{rel}: missing or invalid pad file length")
+        if raw_length < 0:
             raise torrent.Unsafe(f"{rel}: negative pad file length")
+        size = raw_length
         if rel in seen_sizes:
             if seen_sizes[rel] != size:
                 raise torrent.Unsafe(f"{rel}: conflicting pad file sizes")

@@ -73,10 +73,17 @@ class Adder:
             self.asked += 1
             try:
                 entry = api.file_root(root)
-                if not entry:
+                if not isinstance(entry, dict):
                     continue
                 self.listed += 1
-                if all(s["infohash"] == v1 for s in entry["siblings"]):
+                siblings = entry.get("siblings") or ()
+                if not isinstance(siblings, (list, tuple)) or not any(
+                    isinstance(s, dict)
+                    and isinstance(ih := s.get("infohash"), str)
+                    and ih
+                    and ih.casefold() != v1.casefold()
+                    for s in siblings
+                ):
                     continue  # only in this upload
                 h = entry["infohashV2"]
                 if not isinstance(h, str) or not h:
@@ -131,6 +138,7 @@ class Adder:
                 self.qbt.add_tracker(entry["infohashV2"], self.mine)
                 return
             except urllib.error.HTTPError as exc:
+                exc.close()
                 if exc.code != 404:
                     raise
                 if attempt == TRACKER_TRIES - 1:

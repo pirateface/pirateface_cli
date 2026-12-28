@@ -32,7 +32,8 @@ def send_upgrade(key, v1, data, manifest):
     body = {"from": v1, "torrent": base64.b64encode(data).decode(), "manifest": manifest}
     code, answer = api.upgrade(key, body)
     if code != 200:
-        raise SeedError(f"Pirate Face did not take the upgrade (HTTP {code}): {answer.get('error') or answer}")
+        detail = (answer.get("error") or answer) if isinstance(answer, dict) else answer
+        raise SeedError(f"Pirate Face did not take the upgrade (HTTP {code}): {detail}")
 
 
 def rebuild(repo):
@@ -66,6 +67,8 @@ def upgrade_one(qbt, key, repo, infohash=None, report=True):
 def _upgrade_one_safe(qbt, key, row):
     """(result, None) or (None, problem line). One torrent's qBittorrent OSError or client request error
     must not stop the batch, so it is recorded as a problem and the loop moves on."""
+    if not isinstance(row, dict) or not isinstance(row.get("repo"), str) or not isinstance(row.get("infohash"), str):
+        return None, f"malformed torrent row: {row!r}"
     try:
         return upgrade_one(qbt, key, row["repo"], row["infohash"], report=False), None
     except Exception as e:  # one client error must not stop the rest of the batch
@@ -79,7 +82,7 @@ def upgrade_mine():
     key = user.load_key()
     qbt = _qbittorrent()
     mine = api.my_torrents(key)
-    if mine is None:
+    if not isinstance(mine, list):
         raise SeedError(f"could not list your torrents from {API} (key rejected or site down)")
     if not mine:
         print("    You have no listed v1-only torrents to upgrade.")

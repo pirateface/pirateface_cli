@@ -27,15 +27,17 @@ def confirm_and_post(repo, src, key, body, lic, paths, out, torrent_path, proof=
         body |= proof()
 
     code, answer = api.submit(key, body)
-    result = answer.get("status") or answer.get("error") or answer
+    is_dict = isinstance(answer, dict)
+    result = (answer.get("status") or answer.get("error") or answer) if is_dict else answer
     print()
     if code == 200 and result == "approved":
         print(f"Listed! {API}/{repo}")
     elif code == 200 and result == "pending":
         print(f"Submitted. The repo is not on Hugging Face, so it's in the review queue: {API}/{repo} once approved.")
     elif code == 409:
-        print(answer.get("error") or "Already submitted.")
-        if answer.get("existing", {}).get("magnet"):
+        print((answer.get("error") if is_dict else None) or "Already submitted.")
+        existing = answer.get("existing") if is_dict else None
+        if isinstance(existing, dict) and existing.get("magnet"):
             # The torrent just added is not listed: the listed one has these files.
             print(f"Remove {torrent_path.name} from your torrent client; Pirate Face does not list it.")
             print(f"Then run `pf seed {repo} {src}` to seed the listed torrent with these files.")

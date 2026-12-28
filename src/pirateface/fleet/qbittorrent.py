@@ -525,7 +525,7 @@ class QBittorrentSession:
             self.handles.pop(infohash, None)
         ids = (infohash, infohash[:40])
         torrent = self.qbt.find_by_hash(*ids) or self.qbt.find(*ids)
-        if torrent is not None:
+        if torrent is not None and self._ours(torrent):
             self.handles[infohash] = _Handle(self.qbt, torrent)
         return torrent
 
@@ -755,20 +755,23 @@ class QBittorrentSession:
                 row = self._row(h)
                 if row is None:
                     raise RuntimeError("the torrent was removed from qBittorrent")
+                state = row.get("state", "")
+                if state in BROKEN:
+                    raise RuntimeError(f"qBittorrent reports {state} (its log says why)")
                 by_path = _by_path(self._files(h))
                 current = [by_path.get(file.path, entry) for file, entry in pairs]
                 done = sum(_have(entry) for entry in current)
                 files_done = sum(_whole(entry) for entry in current)
                 unseen -= self._seen(unseen)
-                if done and len(unseen) == len(pairs):
-                    first_bytes = first_bytes or time.monotonic()
-                    if time.monotonic() - first_bytes > SEE_SECONDS:
-                        raise Unusable(self._not_shared())
-                elif files_done == len(current):
-                    return
-                state = row.get("state", "")
-                if state in BROKEN:
-                    raise RuntimeError(f"qBittorrent reports {state} (its log says why)")
+                if state not in CHECKING:
+                    if done and len(unseen) == len(pairs):
+                        first_bytes = first_bytes or time.monotonic()
+                        if time.monotonic() - first_bytes > SEE_SECONDS:
+                            raise Unusable(self._not_shared())
+                    elif files_done == len(current) and all(
+                        file.size_bytes == 0 or (folder / file.path).is_file() for file, _ in pairs
+                    ):
+                        return
                 received = int(row.get("downloaded") or 0)
                 clock = clock or StallClock(received, MIN_RATE_BPS, MIN_RATE_WINDOW, DEADLINE_SECONDS)
                 clock.check(received, state in CHECKING)

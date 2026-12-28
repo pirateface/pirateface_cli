@@ -84,6 +84,51 @@ def check_hashes(repo, commit, files, sums, src, staged):
     return len(lfs)
 
 
+def resolve_license_inheritance(repo, revision, hf_license, licenses, requested_license=None):
+    """The license Pirate Face allows for a card whose license it does not list and has no per-repo
+    approval, inherited from a base model. None when the site has no verdict, so the caller keeps its
+    blank-license / --license flow. Stops when the site refuses the license or when --license contradicts
+    the inherited one."""
+    if hf_license in hub.license_ids(licenses) or hub.approved_license(repo, licenses):
+        return None
+    verdict = api.license_check(repo, revision)
+    if verdict is None:
+        return None
+    server_license = verdict.get("license")
+    inherited_from = verdict.get("inheritedFrom")
+    if verdict.get("allowed") is True and isinstance(server_license, str) and server_license.strip():
+        server_license = server_license.strip()
+        if requested_license and requested_license.strip().lower() != server_license.lower():
+            if inherited_from:
+                raise SeedError(
+                    f"--license {requested_license} does not match the inherited license {server_license} "
+                    f"from base model {inherited_from} that Pirate Face allows for this repo"
+                )
+            raise SeedError(
+                f"--license {requested_license} does not match {server_license}, "
+                "the license Pirate Face allows for this repo"
+            )
+        if inherited_from:
+            if hf_license in ("-", "unknown"):
+                print(f"    No license on Hugging Face. Using {server_license} from its base model {inherited_from}.")
+            else:
+                print(
+                    f"    License is {hf_license} on Hugging Face. Using {server_license} "
+                    f"from its base model {inherited_from}."
+                )
+        return server_license
+    if verdict.get("allowed") is False or verdict.get("status") in ("needs_review", "refused"):
+        reason = verdict.get("reason")
+        reason = reason.strip() if isinstance(reason, str) and reason.strip() else None
+        if verdict.get("status") == "needs_review":
+            raise SeedError(
+                f"{reason or f'Pirate Face needs to review the license for {repo}'}; "
+                "ask Pirate Face for an approval for this repo"
+            )
+        raise SeedError(reason or f"Pirate Face refuses the license for {repo}")
+    return None
+
+
 def pick_license(repo, hf_license, licenses, answers):
     """The Pirate Face license id to submit under, settled before any hashing; stops if it isn't listed."""
     ids = hub.license_ids(licenses)

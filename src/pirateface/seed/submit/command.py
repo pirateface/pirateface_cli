@@ -28,6 +28,7 @@ from pirateface.seed.submit.validate import (
     check_submit_args,
     check_web_seed,
     pick_license,
+    resolve_license_inheritance,
 )
 from pirateface.seed.user import SeedError
 
@@ -120,19 +121,22 @@ def submit_new(
     # Settle the license before hashing: a model can take hours to hash, and a question asked after that (or a
     # -y run that can't answer it) wastes all of it.
     licenses = hub.licenses_or_fail()
+    inherited = None
     if direct:
         hf_license = license or "-"
     else:
         hf_license = hub.license_id(answer.get("cardData") or {}, licenses)
-        if hf_license == "-" and not hub.approved_license(repo, licenses):
-            print(
-                f"    {repo} has no license on its Hugging Face model card. Pirate Face checks the submitted license"
-                f" against the card ({API}/policy): ask the publisher to add one, or ask Pirate Face to approve a"
-                " license for this repo."
-            )
-        if hf_license == "-" and license:
-            hf_license = license
-    lic = pick_license(repo, hf_license, licenses, answers)
+        inherited = resolve_license_inheritance(repo, revision, hf_license, licenses, license)
+        if inherited is None:
+            if hf_license == "-" and not hub.approved_license(repo, licenses):
+                print(
+                    f"    {repo} has no license on its Hugging Face model card. Pirate Face checks the submitted license"
+                    f" against the card ({API}/policy): ask the publisher to add one, or ask Pirate Face to approve a"
+                    " license for this repo."
+                )
+            if hf_license == "-" and license:
+                hf_license = license
+    lic = inherited if inherited is not None else pick_license(repo, hf_license, licenses, answers)
     # The torrent carries this account's seeding tracker. Trackers are outside the info dict,
     # so the infohash is the same with or without a key.
     trackers = _submission_trackers(key)

@@ -311,6 +311,17 @@ def licenses():
         return json.load(r)
 
 
+def license_check(repo, revision, timeout=15):
+    """The site's verdict on a repo's license (GET /api/licenses/check): allowed (possibly inherited from a
+    single base model), needs_review or refused. None when the site did not answer (unreachable, 429, 503),
+    the answer is not JSON, or it carries no verdict (status "unavailable")."""
+    query = urllib.parse.urlencode({"repo": repo, "revision": revision})
+    answer = _get_json(f"/api/licenses/check?{query}", timeout)
+    if not isinstance(answer, dict) or answer.get("status") not in ("allowed", "needs_review", "refused"):
+        return None
+    return answer
+
+
 def min_client_version():
     """The oldest pirateface Pirate Face takes submissions from (GET /api/cli), or None if it doesn't say."""
     answer = _get_json("/api/cli", 15)  # None from an older site without /api/cli, or offline

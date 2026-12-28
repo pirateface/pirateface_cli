@@ -131,6 +131,17 @@ def _site_verdict(repo, rev, snap, remote):
     return PlanStatus.SEED, "on Pirate Face; seed it"
 
 
+def _inherited_license(repo, rev, lic):
+    """The license Pirate Face allows for a blank or bare "other" card, inherited from a base model, or None."""
+    if lic not in ("-", "other", "unknown"):
+        return None
+    verdict = api.license_check(repo, rev)
+    if not isinstance(verdict, dict) or verdict.get("allowed") is not True:
+        return None
+    server_license = verdict.get("license")
+    return server_license.strip() if isinstance(server_license, str) and server_license.strip() else None
+
+
 def _plan_snapshot(snap, licenses, ids):
     """The Plan of one snapshot folder. ids: the license ids of licenses."""
     repo, rev, size = folder_repo(snap.parent.parent.name), snap.name, "-"
@@ -147,7 +158,10 @@ def _plan_snapshot(snap, licenses, ids):
         return row(PlanStatus.SKIP, f"{'private' if private else 'gated'} on Hugging Face")
     lic = hub.license_id(card, licenses)
     if lic not in ids and not hub.approved_license(repo, licenses):
-        return row(PlanStatus.SKIP, f"license {lic}")
+        inherited = _inherited_license(repo, rev, lic)
+        if inherited is None:
+            return row(PlanStatus.SKIP, f"license {lic}")
+        lic = inherited
     if problem := _copy_problem(snap, remote, lic, licenses):
         return row(PlanStatus.SKIP, problem)
     return row(*_site_verdict(repo, rev, snap, remote))

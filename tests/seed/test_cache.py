@@ -47,6 +47,41 @@ class PlanCache(unittest.TestCase):
             # It got past the differ check: the skip reason is the unreachable site, not the file.
             self.assertIn("could not reach Pirate Face", row.why)
 
+    def test_an_inheritable_bare_other_license_is_not_skipped(self):
+        license = {"id": "mit", "hfNames": ["mit"], "requiredFile": None}
+        licenses = {"licenses": [license], "repoLicenses": []}
+        answer = {
+            "allowed": True,
+            "status": "allowed",
+            "license": "mit",
+            "path": None,
+            "reason": None,
+            "inheritedFrom": "org/base",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            data = b'{"model_type": "llama"}'
+            snap = _cache_dir(directory, data)
+            with (
+                mock.patch("huggingface_hub.constants.HF_HUB_CACHE", str(directory)),
+                mock.patch(
+                    "pirateface.seed.cache.hub.model",
+                    return_value=(
+                        "a" * 40,
+                        {"license": "other"},
+                        {"config.json": (_blob_id(data), False)},
+                        False,
+                        False,
+                    ),
+                ),
+                mock.patch("pirateface.seed.cache.hub.licenses_or_fail", return_value=licenses),
+                mock.patch("pirateface.seed.cache.api.license_check", return_value=answer) as check,
+                mock.patch("pirateface.seed.cache.api.lookup_soft", return_value=None),
+            ):
+                row = next(iter(plan_cache()))
+            self.assertEqual(row.snap, snap)
+            check.assert_called_once_with("org/model", "rev")
+            self.assertIn("could not reach Pirate Face", row.why)
+
     def test_a_modified_real_file_is_caught_by_its_git_blob_sha1(self):
         with tempfile.TemporaryDirectory() as directory:
             data = b'{"model_type": "llama"}'

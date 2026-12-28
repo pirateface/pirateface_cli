@@ -130,12 +130,14 @@ def _cleanup():
         if _lock.acquire(timeout=1):
             try:
                 handles = [h for h in _handles.values() if isinstance(h, lt.torrent_handle)]
+                _handles.clear()
             finally:
                 _lock.release()
-        for h in handles:
+        while handles:
             with contextlib.suppress(Exception):
-                session.remove_torrent(h)
+                session.remove_torrent(handles.pop())
         close()
+        session = None
     staging.cleanup(CACHE_DIR)
 
 
@@ -163,16 +165,25 @@ def goodbye():
         session = _session
     if session is None:
         return
+    before = None
     with contextlib.suppress(ValueError):  # not in the main thread
         # Python runs no handler of its own while libtorrent shuts down: this lets a second Ctrl-C end the process.
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-    if session.get_torrents():
-        print(
-            "\nStopping: telling the trackers, which can take some seconds. Complete files and pieces are kept; "
-            "press Ctrl-C again to stop at once.",
-            file=sys.stderr,
-        )
-    close()
+        before = signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        try:
+            if session.get_torrents():
+                print(
+                    "\nStopping: telling the trackers, which can take some seconds. Complete files and pieces are kept; "
+                    "press Ctrl-C again to stop at once.",
+                    file=sys.stderr,
+                )
+        finally:
+            close()
+            session = None  # destroy the session while SIG_DFL is active, before restoring SIGINT
+    finally:
+        if before is not None:
+            with contextlib.suppress(ValueError):
+                signal.signal(signal.SIGINT, before)
 
 
 def _forget(repo_id, handle):

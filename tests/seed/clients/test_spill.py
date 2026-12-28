@@ -133,7 +133,18 @@ class SpillClientTests(unittest.TestCase):
 
         with _FakeSpillDaemon(handler):
             client = Spill()
-            entries = client.torrents(timeout=0.0)
+            seen_timeouts = []
+            real_socket = socket.socket
+
+            class _ObservedSocket(real_socket):
+                def settimeout(self, value):
+                    seen_timeouts.append(value)
+                    super().settimeout(5.0 if value == 0.001 else value)
+
+            # timeout=0.0 clamps to 0.001s in Spill.rpc; verify the clamp without racing a 1 ms socket wakeup.
+            with mock.patch.object(socket, "socket", _ObservedSocket):
+                entries = client.torrents(timeout=0.0)
+            self.assertEqual(seen_timeouts, [0.001])
             self.assertEqual(len(entries), 2)
             self.assertLess(entries[0]["progress"], 1)
             self.assertEqual(entries[0]["amount_left"], 10)

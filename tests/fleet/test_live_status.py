@@ -93,7 +93,11 @@ class OnATerminal(unittest.TestCase):
         leecher.set_download_limit(0)
         seeder.see(r"\| 6\.0 MB sent")
         del leecher, session  # it stops
-        shown = seeder.see(r"up          0 B/s, nobody is downloading \| 6\.0 MB sent, last .+ ago")
+        # A terminal read can end between the upload and download rows of one redraw.
+        shown = seeder.see(
+            r"up          0 B/s, nobody is downloading \| 6\.0 MB sent, last .+ ago",
+            r"    down        0 B/s \| all downloads done, next check",
+        )
         self.assertNotIn("leecher", shown)
         for once in ("    up  ", "    down  ", "pledged", "swarm   org/one"):
             self.assertEqual(len(re.findall(once, shown)), 1, shown)

@@ -131,6 +131,12 @@ def register(sub):
 
 
 def run(args):
+    from pirateface.cli.smart_seed import _status_mode
+
+    if (status := _status_mode(args)) is not None:
+        return status
+    if getattr(args, "log_json", False) and not args.build:
+        sys.exit("error: --log-json requires --build")
     if args.budget is not None or args.build:
         if args.repo_id or args.folder:
             sys.exit("error: --budget and --build activate Smart Seeding; do not pass a model repo or folder")

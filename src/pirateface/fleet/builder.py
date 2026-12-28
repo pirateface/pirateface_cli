@@ -83,8 +83,9 @@ class _Keeper(keep.Keeper):
 
 
 class Builder:
-    def __init__(self, args, key, fleet_dir, held, handles):
+    def __init__(self, args, key, fleet_dir, held, handles, events=None):
         self.key, self.name = key, _lane(args, fleet_dir)
+        self.events = events
         self.keeper = _Keeper(fleet_dir, held, args.budget, self.name)
         self.keeper.handles = handles
         self.max_size = None if args.max_size is None else args.max_size * 1024**3  # 0: any size
@@ -115,7 +116,7 @@ class Builder:
             except state.CheckpointLocked:
                 self._say(f"[pirateface] smart-seed: not building: another pf process uses the name {self.name}")
                 return False
-            self.claims.enter_context(control.running(self.name))  # the work step publishes its phase there
+            self.claims.enter_context(control.running(self.name, self.events))  # the work step publishes its phase
             self.requested = self.claims.enter_context(drain.running(self.name))
         if self.loop is None:
             saved = state.load(self.name)
@@ -244,9 +245,9 @@ class Builder:
 
 
 @contextlib.contextmanager
-def opened(args, key, fleet_dir, held, handles):
+def opened(args, key, fleet_dir, held, handles, events=None):
     """The Builder for this run. On the way out it gives back a lease that is still open."""
-    builder = Builder(args, key, fleet_dir, held, handles)
+    builder = Builder(args, key, fleet_dir, held, handles, events)
     print(
         "[pirateface] smart-seed: --build is on: this node also builds queued models from Hugging Face and submits "
         f"them to Pirate Face under your account, as {builder.name}. Terms: {API}/terms#model-torrent-submissions"

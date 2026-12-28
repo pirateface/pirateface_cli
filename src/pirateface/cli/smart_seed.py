@@ -1,5 +1,6 @@
 import argparse
 import sys
+from contextlib import redirect_stdout
 
 from pirateface.cli.arguments import (
     _account_copies,
@@ -92,6 +93,17 @@ def _add_smart_seed_options(fl):
         "(1 to 24 letters, digits, . _ -)",
     )
     fl.add_argument(
+        "--status",
+        action="store_true",
+        help="list local build workers and their last activity",
+    )
+    fl.add_argument("--json", action="store_true", help="print --status as JSON")
+    fl.add_argument(
+        "--log-json",
+        action="store_true",
+        help="with --build: emit worker events as JSON lines on stdout and human messages on stderr",
+    )
+    fl.add_argument(
         "--connections",
         type=_connections,
         default=None,
@@ -144,7 +156,64 @@ def register(sub):
     )
 
 
+_STATUS_CONFLICTS = (
+    ("--budget", lambda args: getattr(args, "budget", None) is not None),
+    ("--build", lambda args: getattr(args, "build", False)),
+    ("--log-json", lambda args: getattr(args, "log_json", False)),
+    ("--hf-cache", lambda args: getattr(args, "hf_cache", False)),
+    ("--from-cache", lambda args: getattr(args, "from_cache", False)),
+    ("--comfyui", lambda args: getattr(args, "comfyui", None) is not None),
+    ("--update-per-file", lambda args: getattr(args, "update_per_file", False)),
+    ("--upgrade", lambda args: getattr(args, "upgrade", False)),
+    ("--dual-seed", lambda args: getattr(args, "dual_seed", False)),
+    ("--update-trackers", lambda args: getattr(args, "update_trackers", False)),
+    ("--dry-run", lambda args: getattr(args, "dry_run", False)),
+    ("--revision", lambda args: getattr(args, "revision", None) is not None),
+    ("--include-key-files", lambda args: getattr(args, "include_key_files", False)),
+    ("--accept-terms", lambda args: getattr(args, "accept_terms", None) is not None),
+    ("--mine", lambda args: getattr(args, "mine", False)),
+    ("--limit", lambda args: getattr(args, "limit", None) is not None),
+    ("--max-ram-gb", lambda args: getattr(args, "max_ram_gb", None) is not None),
+    ("--max-size", lambda args: getattr(args, "max_size", None) is not None),
+    ("--dir", lambda args: getattr(args, "dir", None) is not None),
+    ("--stats-dir", lambda args: getattr(args, "stats_dir", None) is not None),
+    ("--max-down", lambda args: getattr(args, "max_down", None) is not None),
+    ("--max-up", lambda args: getattr(args, "max_up", None) is not None),
+    ("--unrecorded", lambda args: getattr(args, "unrecorded", None) is not None),
+    ("--connections", lambda args: getattr(args, "connections", None) is not None),
+    ("--client", lambda args: getattr(args, "client", None) is not None),
+    ("--max-account-copies", lambda args: getattr(args, "max_account_copies", None) is not None),
+    ("--file-size-gb", lambda args: getattr(args, "file_size_gb", None) is not None),
+    ("--avoid-author", lambda args: getattr(args, "avoid_author", None) is not None),
+    ("--hashing-threads", lambda args: getattr(args, "hashing_threads", None) is not None),
+)
+
+
+def _status_mode(args):
+    """Run --status, or return None when it is not requested. Shared by pf seed and pf smart-seed."""
+    if not getattr(args, "status", False):
+        if getattr(args, "json", False):
+            sys.exit("error: --json requires --status")
+        return None
+    conflicts = []
+    if getattr(args, "repo_id", None) or getattr(args, "folder", None):
+        conflicts.append("a model repo or folder")
+    conflicts.extend(flag for flag, given in _STATUS_CONFLICTS if given(args))
+    if conflicts:
+        sys.exit(f"error: --status cannot be used with {', '.join(conflicts)}")
+    from pirateface.work import control
+
+    try:
+        return control.run(args)
+    except OSError as e:
+        sys.exit(f"error: could not access local worker status: {e}")
+
+
 def run(args):
+    if (status := _status_mode(args)) is not None:
+        return status
+    if getattr(args, "log_json", False) and not args.build:
+        sys.exit("error: --log-json requires --build")
     if args.max_size is not None and not args.build:
         sys.exit("error: --max-size requires --build")
     if getattr(args, "connections", None) is not None and not args.build:
@@ -167,4 +236,8 @@ def run(args):
         sys.exit("error: --build does not work with --client qbittorrent: built models are seeded by pf's own session")
     from pirateface import fleet
 
+    if getattr(args, "log_json", False):
+        events = sys.stdout
+        with redirect_stdout(sys.stderr):
+            return fleet.run(args, events=events)
     return fleet.run(args)

@@ -146,7 +146,7 @@ def fleet_dir_of(args):
     return Path(args.dir) if args.dir else Path(config.CACHE_DIR) / "fleet"
 
 
-def run(args):
+def run(args, events=None):
     if args.max_down is not None:
         config.SWARM_DOWNLOAD_RATE = args.max_down
     if args.max_up is not None:
@@ -188,7 +188,9 @@ def run(args):
             except DirectoryBusy:
                 continue
             # Outside the try blocks: no error of a worker that runs may start it again in the next place.
-            return _run_in(args, fleet_dir)
+            if events is None:
+                return _run_in(args, fleet_dir)
+            return _run_in(args, fleet_dir, events)
     sys.exit(f"error: {_busy(args, fleet_dir)}")
 
 
@@ -238,11 +240,14 @@ def _open(args, fleet_dir, locks):
         sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
 
 
-def _run_in(args, fleet_dir):
+def _run_in(args, fleet_dir, events=None):
     try:
         if args.name_locked:
             print(f"[pirateface] smart-seed: worker {args.name} uses its own folder, {fleet_dir}")
-        _run_locked(args, fleet_dir)
+        if events is None:
+            _run_locked(args, fleet_dir)
+        else:
+            _run_locked(args, fleet_dir, events)
     except KeyboardInterrupt:
         goodbye()
         raise
@@ -254,16 +259,16 @@ def _run_in(args, fleet_dir):
         sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
 
 
-def _builder(args, fleet_dir, held, handles):
+def _builder(args, fleet_dir, held, handles, events=None):
     """What builds queued models with --build, else None. Imported only then: it imports this module."""
     if not args.build:
         return contextlib.nullcontext()
     from pirateface.fleet import builder
 
-    return builder.opened(args, read_key(), fleet_dir, held, handles)
+    return builder.opened(args, read_key(), fleet_dir, held, handles, events)
 
 
-def _run_locked(args, fleet_dir):
+def _run_locked(args, fleet_dir, events=None):
     try:
         held = Store(fleet_dir)
         held.load()
@@ -273,13 +278,18 @@ def _run_locked(args, fleet_dir):
     name = getattr(args, "name", None)
     client = client_of(args, fleet_dir)
     handles = client.handles
+    builder_context = (
+        _builder(args, fleet_dir, held, handles)
+        if events is None
+        else _builder(args, fleet_dir, held, handles, events=events)
+    )
     with (
         reporting(args.stats_dir, fleet_dir, handles) as stats,
         # qBittorrent keeps its own, and goes on seeding when pf stops.
         _saving_resume_data(fleet_dir, held, handles, client.file_handles)
         if isinstance(client, Session)
         else contextlib.nullcontext(),
-        _builder(args, fleet_dir, held, handles) as builder,
+        builder_context as builder,
     ):
         try:
             if args.budget or args.unrecorded:  # a budget of 0 has no space for them to take

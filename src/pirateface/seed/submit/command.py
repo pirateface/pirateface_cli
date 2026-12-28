@@ -137,6 +137,17 @@ def submit_new(
             if hf_license == "-" and license:
                 hf_license = license
     lic = inherited if inherited is not None else pick_license(repo, hf_license, licenses, answers)
+    if not direct and lic and (need := hub.required_file(lic, licenses)):
+        by_path = {f["path"]: f["size"] for f in files}
+        if need not in by_path:
+            raise SeedError(
+                f"the {lic} license requires {need} in the torrent; download it into the model folder and rerun"
+            )
+        if by_path[need] == 0:
+            raise SeedError(
+                f"the {lic} license requires {need} in the torrent, but it is empty; "
+                "download it into the model folder and rerun"
+            )
     # The torrent carries this account's seeding tracker. Trackers are outside the info dict,
     # so the infohash is the same with or without a key.
     trackers = _submission_trackers(key)

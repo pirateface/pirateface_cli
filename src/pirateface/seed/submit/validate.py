@@ -3,6 +3,7 @@ import re
 import urllib.parse
 from pathlib import Path
 
+from pirateface import ui
 from pirateface._internal.regex import COMMIT_ANY, REPO_STRICT
 from pirateface.client import api
 from pirateface.config import API
@@ -89,37 +90,43 @@ def resolve_license_inheritance(repo, revision, hf_license, licenses, requested_
     approval, inherited from a base model. None when the site has no verdict, so the caller keeps its
     blank-license / --license flow. Stops when the site refuses the license or when --license contradicts
     the inherited one."""
-    if hf_license in hub.license_ids(licenses) or hub.approved_license(repo, licenses):
+    ids = hub.license_ids(licenses)
+    if hf_license in ids or hub.approved_license(repo, licenses):
         return None
     verdict = api.license_check(repo, revision)
     if verdict is None:
         return None
+    canonical = {lic.lower(): lic for lic in ids}
     server_license = verdict.get("license")
     inherited_from = verdict.get("inheritedFrom")
+    inherited_from = inherited_from.strip() if isinstance(inherited_from, str) and inherited_from.strip() else None
     if verdict.get("allowed") is True and isinstance(server_license, str) and server_license.strip():
         server_license = server_license.strip()
+        server_license = canonical.get(server_license.lower(), server_license)
+        shown_license = ui.printable(server_license)
+        shown_base = ui.printable(inherited_from) if inherited_from else None
         if requested_license and requested_license.strip().lower() != server_license.lower():
-            if inherited_from:
+            shown_req = ui.printable(requested_license)
+            if shown_base:
                 raise SeedError(
-                    f"--license {requested_license} does not match the inherited license {server_license} "
-                    f"from base model {inherited_from} that Pirate Face allows for this repo"
+                    f"--license {shown_req} does not match the inherited license {shown_license} "
+                    f"from base model {shown_base} that Pirate Face allows for this repo"
                 )
             raise SeedError(
-                f"--license {requested_license} does not match {server_license}, "
-                "the license Pirate Face allows for this repo"
+                f"--license {shown_req} does not match {shown_license}, the license Pirate Face allows for this repo"
             )
-        if inherited_from:
+        if shown_base:
             if hf_license in ("-", "unknown"):
-                print(f"    No license on Hugging Face. Using {server_license} from its base model {inherited_from}.")
+                print(f"    No license on Hugging Face. Using {shown_license} from its base model {shown_base}.")
             else:
                 print(
-                    f"    License is {hf_license} on Hugging Face. Using {server_license} "
-                    f"from its base model {inherited_from}."
+                    f"    License is {ui.printable(hf_license)} on Hugging Face. Using {shown_license} "
+                    f"from its base model {shown_base}."
                 )
         return server_license
     if verdict.get("allowed") is False or verdict.get("status") in ("needs_review", "refused"):
         reason = verdict.get("reason")
-        reason = reason.strip() if isinstance(reason, str) and reason.strip() else None
+        reason = ui.printable(reason.strip()) if isinstance(reason, str) and reason.strip() else None
         if verdict.get("status") == "needs_review":
             raise SeedError(
                 f"{reason or f'Pirate Face needs to review the license for {repo}'}; "

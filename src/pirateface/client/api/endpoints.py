@@ -315,7 +315,8 @@ def license_check(repo, revision, timeout=15):
     """The site's verdict on a repo's license (GET /api/licenses/check): allowed (possibly inherited from a
     single base model), needs_review or refused. None when the site did not answer (unreachable, 429, 503),
     the answer is not JSON, or it carries no verdict (status "unavailable")."""
-    query = urllib.parse.urlencode({"repo": repo, "revision": revision})
+    params = {"repo": repo, **({"revision": revision} if revision else {})}
+    query = urllib.parse.urlencode(params)
     answer = _get_json(f"/api/licenses/check?{query}", timeout)
     if not isinstance(answer, dict) or answer.get("status") not in ("allowed", "needs_review", "refused"):
         return None

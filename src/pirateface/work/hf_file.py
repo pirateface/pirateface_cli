@@ -151,7 +151,8 @@ class _Xet:
                 put(ConnectionError(f"Xet: {e}"))
 
         def take():
-            deadline = time.monotonic() + wait
+            seconds = wait() if callable(wait) else wait
+            deadline = time.monotonic() + seconds
             while time.monotonic() < deadline:
                 with contextlib.suppress(queue.Empty):
                     return chunks.get(timeout=0.5)  # short: on Windows Ctrl-C waits for it
@@ -203,17 +204,32 @@ def file_url(repo, revision, path):
     return f"{hub.HF}/{repo}/resolve/{urllib.parse.quote(revision, safe='')}/{urllib.parse.quote(path)}"
 
 
+def clear_xet_files():
+    """Drop any cached Xet file map and its auth headers after a job finishes."""
+    _xet.files = {}
+
+
 def list_xet_files(repo, revision):
     """Note how to read each of a repo's files from Xet, from its file list. Otherwise every file takes a request to
     Hugging Face first, which is much of the time a small file takes. Without the list, the files are asked for one by one."""
     _xet.files = {}
-    if "/" not in repo or not _usable_xet():  # an old name without an owner has no address for the token
-        return
-    auth_url, headers = f"{hub.HF}/api/models/{repo}/xet-read-token/{urllib.parse.quote(revision)}", hub.headers()
+    if "/" not in repo or not _usable_xet() or time.monotonic() < _xet.resting_until:
+        return  # an old name without an owner has no address for the token, and resting skips Xet anyway
+    auth_url = f"{hub.HF}/api/models/{repo}/xet-read-token/{urllib.parse.quote(revision, safe='')}"
+    headers = hub.headers()
+    listed = {}
     with contextlib.suppress(Exception):  # the list only saves requests
         for f in hub.tree(repo, revision):
-            if f.get("xetHash"):
-                _xet.files[file_url(repo, revision, f["path"]), f.get("size")] = f["xetHash"], auth_url, headers
+            digest, path, size = f.get("xetHash"), f.get("path"), f.get("size")
+            if (
+                isinstance(digest, str)
+                and digest
+                and isinstance(path, str)
+                and isinstance(size, int)
+                and not isinstance(size, bool)
+            ):
+                listed[file_url(repo, revision, path), size] = digest, auth_url, headers
+        _xet.files = listed
 
 
 _reading = set()  # the downloads running now
@@ -282,7 +298,7 @@ class Download:
             if answer is not None:
                 return self._body(answer)
         if self._source and not self._plain:
-            return _xet.read(self._source, self.at, self.size, self.connections, self._left(STALL))
+            return _xet.read(self._source, self.at, self.size, self.connections, lambda: self._left(STALL))
         wait = FIRST_WAIT if self._source and not self._xet_failed else LONG_WAIT
         headers = {"User-Agent": user_agent(), **self._range()}
         return self._body(open_request(self._link, self._left(wait), headers=headers, policy=SAME_HOST_AUTH))
@@ -308,8 +324,17 @@ class Download:
                 if e.code not in _REDIRECTS:
                     raise
                 e.close()
-                url = urllib.parse.urljoin(url, e.headers.get("Location"))
-                if urllib.parse.urlsplit(url)[:2] != host:
+                loc = e.headers.get("Location")
+                if not isinstance(loc, str) or not loc.strip():
+                    raise ConnectionError("redirect missing Location header") from None
+                try:
+                    url = urllib.parse.urljoin(url, loc)
+                    parts = urllib.parse.urlsplit(url)
+                except ValueError as err:
+                    raise ConnectionError(f"invalid redirect URL: {err}") from err
+                if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+                    raise ConnectionError(f"refused non-HTTP redirect scheme: {parts.scheme!r}") from None
+                if parts[:2] != host:
                     linked = e.headers.get("X-Linked-Size")
                     try:
                         size = int(linked) if linked else self.size

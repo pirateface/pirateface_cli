@@ -95,7 +95,7 @@ def _add_smart_seed_options(fl):
     fl.add_argument(
         "--status",
         action="store_true",
-        help="list local build workers and their last activity",
+        help="list local Smart Seeding nodes and build workers and their last activity",
     )
     fl.add_argument("--json", action="store_true", help="print --status as JSON")
     fl.add_argument(
@@ -204,7 +204,7 @@ def _status_mode(args):
     from pirateface.work import control
 
     try:
-        return control.run(args)
+        return control.run(args, seeders=True)
     except OSError as e:
         sys.exit(f"error: could not access local worker status: {e}")
 

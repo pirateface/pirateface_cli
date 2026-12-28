@@ -101,15 +101,17 @@ Run `pf <command> --help` for every flag.
 
 ```bash
 pf seed --build --name box-1 --log-json   # write JSON events to stdout and human messages to stderr
-pf seed --status                  # run in another terminal to see local build workers
+pf seed --status                  # run in another terminal to see local Smart Seeding nodes and build workers
 pf seed --status --name box-1 --json
 ```
 
 `pf smart-seed --status` and `pf smart-seed --build --log-json` work the same way. `pf work --status` and `pf work --log-json` are still available on the deprecated command.
 
-`--status` reads the local checkpoint directory without an account key or network access. Use `--name` to select one worker. A stopped worker keeps its last snapshot.
+`--status` reads the local checkpoint directory without an account key or network access. It lists local Smart Seeding nodes, including download-only `pf seed --budget SIZE` runs without `--build`, and build workers. Use `--name` to select one worker or node. A stopped worker or node keeps its last snapshot.
 
-`--status --json` prints `{"schema": 1, "lanes": [...]}`. Each item describes one worker. The `active` field tells you whether that run still holds its lock. `--log-json` requires `--build` and writes one event per line to stdout, with `"schema": 1` on every event. Human output goes to stderr. Both formats omit account keys, lease IDs and server messages.
+`--status --json` prints `{"schema": 1, "lanes": [...], "seeders": [...]}`. `lanes` describes build workers and `seeders` describes local Smart Seeding nodes; `pf work --status --json` still prints only `lanes`. Each item's `active` field tells you whether that run still holds its lock. `--log-json` requires `--build` and writes one event per line to stdout, with `"schema": 1` on every event. Human output goes to stderr. Both formats omit account keys, lease IDs and server messages.
+
+Smart Seeding node snapshots carry `name`, `phase`, `budget_bytes`, `held_bytes`, `torrents`, `peers`, `upload_Bps`, `download_Bps` and `updated_at`. They are refreshed about every ten seconds and on phase changes.
 
 Status rows and events share these fields:
 

@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import InitVar, asdict, dataclass, field
 from typing import TextIO
 
+from pirateface import smart_seed_status
 from pirateface.work import checkpoint, state
 from pirateface.work.errors import LeaseHeld, Oversize, WorkError, WorkUnreachable
 
@@ -205,13 +206,19 @@ def _summary(row):
     return "  ".join(str(part) for part in parts if part)
 
 
-def run(args):
+def run(args, *, seeders=False):
     rows = list(_rows(args.name))
+    nodes = list(smart_seed_status.rows(args.name)) if seeders else []
     if args.json:
-        print(json.dumps({"schema": SCHEMA, "lanes": rows}))
-    elif not rows:
+        data = {"schema": SCHEMA, "lanes": rows}
+        if seeders:
+            data["seeders"] = nodes
+        print(json.dumps(data))
+    elif not rows and not nodes:
         print("No local workers.")
     else:
         for row in rows:
             print(_summary(row))
+        for node in nodes:
+            print(smart_seed_status.summary(node))
     return 0

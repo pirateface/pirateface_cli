@@ -8,12 +8,14 @@ import threading
 import time
 from pathlib import Path
 
+from pirateface import smart_seed_status
 from pirateface._internal.atomic import write_bytes
 
 
 class Stats:
-    def __init__(self, handles):
+    def __init__(self, handles, status=None):
         self.handles = handles
+        self.status = status
         self.plan = {"phase": "starting", "next_plan_at": None, "budget_skips": 0, "stalls": 0, "failures": 0}
         self.previous = {}
         self.uploaded = self.downloaded = 0
@@ -22,13 +24,26 @@ class Stats:
 
     def phase(self, name, delay=None):
         self.plan = {**self.plan, "phase": name, "next_plan_at": time.time() + delay if delay is not None else None}
+        self.refresh_status()
 
     def begin_plan(self, skipped):
         self.plan = {"phase": "applying", "next_plan_at": None, "budget_skips": skipped, "stalls": 0, "failures": 0}
+        self.refresh_status()
 
     def failed(self, error):
         stalled = isinstance(error, TimeoutError) or isinstance(error.__cause__, TimeoutError)
         self.plan = {**self.plan, "failures": self.plan["failures"] + 1, "stalls": self.plan["stalls"] + int(stalled)}
+        self.refresh_status()
+
+    def refresh_status(self):
+        if self.status is None:
+            return
+        try:
+            snapshot = self.snapshot()
+        except OSError as e:
+            print(f"[pirateface] smart-seed: could not read local status: {e}", file=sys.stderr)
+            return
+        self.status.write(self.plan["phase"], snapshot)
 
     def snapshot(self):
         with self.lock:
@@ -54,16 +69,17 @@ class Stats:
                 self.previous[infohash] = (handle, up, down)
                 continue
             statuses[infohash] = status
-            sent, received = status.all_time_upload, status.all_time_download
+            sent = getattr(status, "all_time_upload", 0)
+            received = getattr(status, "all_time_download", 0)
             self.uploaded += max(0, sent - up)
             self.downloaded += max(0, received - down)
             self.previous[infohash] = (handle, sent, received)
             rows.append(
                 {
                     "infohash": infohash,
-                    "upload_Bps": status.upload_payload_rate,
-                    "download_Bps": status.download_payload_rate,
-                    "peers": status.num_peers,
+                    "upload_Bps": getattr(status, "upload_payload_rate", 0),
+                    "download_Bps": getattr(status, "download_payload_rate", 0),
+                    "peers": getattr(status, "num_peers", 0),
                     "uploaded_bytes": sent,
                     "downloaded_bytes": received,
                 }
@@ -93,28 +109,56 @@ class Stats:
                 return
 
 
+def _refresh_status(stats, stop):
+    while not stop.wait(smart_seed_status.REFRESH_SECONDS):
+        stats.refresh_status()
+
+
 @contextlib.contextmanager
-def reporting(directory, fleet_dir, handles):
-    stats = Stats(handles)
-    if directory is None:
-        yield stats
-        return
-    path = Path(directory) / f"smart-seed-{os.getpid()}.json"
-    try:
-        if path.parent.resolve().is_relative_to(fleet_dir.resolve()):
-            sys.exit("error: --stats-dir must be outside the Smart Seeding directory")
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        stats.write(path)
-    except OSError as e:
-        sys.exit(f"error: could not write Smart Seeding stats: {e}")
-    print(f"Smart Seeding stats: {path}", flush=True)
-    stop = threading.Event()
-    writer = threading.Thread(target=stats.publish, args=(path, stop), daemon=True)
-    writer.start()
-    try:
-        yield stats
-    finally:
-        stop.set()
-        writer.join(timeout=3)
-        with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)
+def reporting(directory, fleet_dir, handles, *, budget=0, name=None, held=None):
+    status = None
+    if budget > 0:
+
+        def held_bytes():
+            if held is None:
+                return 0
+            from pirateface.fleet import store
+
+            return sum(store.disk_bytes(fleet_dir, entry) for entry in held.entries if store.on_disk(fleet_dir, entry))
+
+        status = smart_seed_status.Snapshot(name, budget, held_bytes)
+    with contextlib.ExitStack() as stack:
+        if status is not None:
+            stack.enter_context(status)
+        stats = Stats(handles, status=status)
+        stats.refresh_status()
+        stop = threading.Event()
+        status_writer = None
+        if status is not None:
+            status_writer = threading.Thread(target=_refresh_status, args=(stats, stop), daemon=True)
+            status_writer.start()
+        writer = None
+        path = None
+        try:
+            if directory is not None:
+                path = Path(directory) / f"smart-seed-{os.getpid()}.json"
+                try:
+                    if path.parent.resolve().is_relative_to(fleet_dir.resolve()):
+                        sys.exit("error: --stats-dir must be outside the Smart Seeding directory")
+                    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    stats.write(path)
+                except OSError as e:
+                    sys.exit(f"error: could not write Smart Seeding stats: {e}")
+                print(f"Smart Seeding stats: {path}", flush=True)
+                writer = threading.Thread(target=stats.publish, args=(path, stop), daemon=True)
+                writer.start()
+            yield stats
+        finally:
+            stop.set()
+            if writer is not None:
+                writer.join(timeout=3)
+            if status_writer is not None:
+                status_writer.join(timeout=3)
+            if path is not None:
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)

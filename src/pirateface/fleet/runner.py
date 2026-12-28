@@ -284,7 +284,7 @@ def _run_locked(args, fleet_dir, events=None):
         else _builder(args, fleet_dir, held, handles, events=events)
     )
     with (
-        reporting(args.stats_dir, fleet_dir, handles) as stats,
+        reporting(args.stats_dir, fleet_dir, handles, budget=args.budget, name=name, held=held) as stats,
         # qBittorrent keeps its own, and goes on seeding when pf stops.
         _saving_resume_data(fleet_dir, held, handles, client.file_handles)
         if isinstance(client, Session)

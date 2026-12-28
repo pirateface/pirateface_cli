@@ -15,8 +15,9 @@ class Transmission:
 
     def __init__(self):
         host = os.environ.get("TR_HOST") or "localhost:9091"
-        url = host if host.startswith("http") else f"http://{host}"
-        self.url = url.rstrip("/") + ("" if url.endswith("/rpc") else "/transmission/rpc")
+        url = host if host.lower().startswith(("http://", "https://")) else f"http://{host}"
+        base = url.rstrip("/")
+        self.url = base + ("" if base.endswith("/rpc") else "/transmission/rpc")
         self.headers = {"Content-Type": "application/json"}
         if os.environ.get("TR_AUTH"):
             warn_plain_http(self.url, "TR_AUTH")
@@ -39,9 +40,11 @@ class Transmission:
                 return out["arguments"]
             except urllib.error.HTTPError as e:
                 if e.code == 401:
+                    e.close()
                     raise LoginRefused("Transmission refused the login: check TR_AUTH (user:pass)") from e
                 if 300 <= e.code < 400:
                     where = e.headers.get("Location") or "another host"
+                    e.close()
                     raise LoginRefused(
                         f"Transmission redirected to {where}; point TR_HOST at the server itself, not at a "
                         "URL that redirects to it"
@@ -49,6 +52,7 @@ class Transmission:
                 if e.code != 409:
                     raise
                 session_id = e.headers.get("X-Transmission-Session-Id")
+                e.close()
                 if not session_id:  # without one, the retry asks the same thing and gets the same 409
                     raise RuntimeError("Transmission's 409 answer carried no X-Transmission-Session-Id") from e
                 self.headers["X-Transmission-Session-Id"] = session_id
@@ -69,7 +73,8 @@ class Transmission:
                 for x in keep:
                     tiers.setdefault(x["tier"], []).append(x["announce"])
                 lines = "\n\n".join("\n".join(v) for _, v in sorted(tiers.items()))
-                self.rpc("torrent-set", {"ids": [t["id"]], "trackerList": lines + "\n\n" + mine})
+                tracker_list = f"{lines}\n\n{mine}" if lines else mine
+                self.rpc("torrent-set", {"ids": [t["id"]], "trackerList": tracker_list})
             else:
                 old = [x["id"] for x in trackers if KEYED.match(x["announce"])]
                 if old:

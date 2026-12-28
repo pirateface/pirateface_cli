@@ -104,6 +104,7 @@ class QBittorrent(InfohashLookup):
         except urllib.error.HTTPError as e:
             if e.code != 403 or not self.credentials:
                 raise
+            e.close()
             if self.refused:
                 raise LoginRefused(REFUSED) from e
             try:
@@ -112,6 +113,7 @@ class QBittorrent(InfohashLookup):
             except urllib.error.HTTPError as again:
                 if again.code not in (401, 403):
                     raise
+                again.close()
                 self.refused = True
                 raise LoginRefused(REFUSED) from again
         return data.decode() if text else data
@@ -192,6 +194,7 @@ class QBittorrent(InfohashLookup):
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
+            error.close()
             self.call(old_path, {"hashes": torrent_hash})
 
     def _start(self, torrent_hash):
@@ -300,6 +303,7 @@ class QBittorrent(InfohashLookup):
                 raise RuntimeError("qBittorrent removed the torrent during its recheck")
             state = current.get("state", "").casefold()
             if state == "checkingresumedata":
+                start_grace = min(deadline, time.monotonic() + self._RECHECK_START_GRACE)
                 sleep_for = min(0.25, max(0.0, deadline - time.monotonic()))
             elif "check" in state:
                 saw_checking = True
@@ -332,6 +336,7 @@ class QBittorrent(InfohashLookup):
             ids.extend(self.add(data, save_dir, paused=True, stopped=True))
         except urllib.error.HTTPError as error:
             if error.code == 409:
+                error.close()
                 # 5.2+: no torrent was added. A torrent found by its infohashes was added elsewhere since the
                 # look; otherwise the refusal was something else (an unusable save path, say).
                 if current := self.find(*ids):

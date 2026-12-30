@@ -94,6 +94,15 @@ class Handle:
         self.counted = 0  # bytes received that are not payload
         self.recent = self.received = 0  # the same, since the last step in memory and since the last look
         self.changed = self.raised = time.monotonic()
+        self.peered = float("-inf")  # when it last had a peer that can send hashes
+        self.built = 0  # bytes of the hash trees it had at the last check
+
+    def may_get_hashes(self):
+        """Whether a peer is, or just was, connected. The requests are counted for the whole session, and a web seed
+        never answers one: its HTTP headers are not hashes."""
+        if _has_peers(self.raw):
+            self.peered = time.monotonic()
+        return time.monotonic() - self.peered < ANSWER_SECONDS
 
     def count(self, asked):
         """Add up what came that may be hashes; asked: whether peers were asked for any."""
@@ -107,7 +116,7 @@ class Handle:
                 self.examine(atp)
                 self.raw.set_download_limit(self.rate or -1)
             counted = status.total_download - status.total_payload_download
-            if asked:
+            if asked and self.may_get_hashes():
                 if not self.asked:  # many peers may answer at once
                     self.asked = True
                     self.limit(self.slowest())
@@ -291,7 +300,7 @@ class Watch:
         if step >= STEP or now - self.marked > 1:
             self.mark, self.marked = memory, now
             for handle in handles:
-                if step >= STEP and handle.recent * (handle.factor or 0) * 2 >= step:
+                if step >= STEP and handle.recent * (handle.factor or 0) * 2 >= step and _trees_grew(handle):
                     handle.slow_down()
                 handle.recent = 0
         for handle in handles:
@@ -309,6 +318,29 @@ class Watch:
                 return  # one at a time: the others are still filling up
         if full:  # by something else
             self.base = _memory()
+
+
+def _has_peers(raw):
+    with contextlib.suppress(Exception):
+        return any(peer.connection_type == lt.peer_info.standard_bittorrent for peer in raw.get_peer_info())
+    return True  # not known: count what comes
+
+
+def _trees_grew(handle):
+    """Whether libtorrent built hash trees for this torrent since the last check. Other messages of its peers look the
+    same in the byte counts, and downloads make the process grow too. The resume data has only the hashes that are
+    known, so it is small even when the trees are not. True when it cannot be read."""
+    with contextlib.suppress(Exception), handle.lock:
+        raw, before = handle.raw, handle.built
+        layered = list(_layered(raw.torrent_file()))
+        raw.set_download_limit(handle.slowest())  # in case they are being built right now
+        try:
+            trees = lt.bdecode(alerts.resume_data(raw, timeout=2))[b"trees"]
+        finally:
+            raw.set_download_limit(handle.rate or -1)
+        handle.built = sum(_tree_bytes(size) for i, _, size in layered if len(trees[i][b"hashes"]) > 32)  # its root
+        return handle.built > before
+    return True
 
 
 def shrink(infohash, handle, quiet):

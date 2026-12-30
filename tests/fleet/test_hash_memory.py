@@ -3,6 +3,7 @@
 import contextlib
 import ctypes
 import hashlib
+import itertools
 import os
 import time
 import unittest
@@ -151,6 +152,44 @@ class HashMemoryTests(unittest.TestCase):
             trees = lt.bdecode(alerts.resume_data(handle))[b"trees"][:FEWER]
             self.assertLessEqual(max(len(tree[b"hashes"]) for tree in trees), 512 * 32)  # a whole tree has 1023 more
 
+    def test_trees_that_peers_make_libtorrent_build_are_told_from_other_traffic(self):
+        self.offer(FEWER)
+        grew, answers = hash_trees._trees_grew, []
+
+        def spy(handle):
+            answers.append(grew(handle))
+            return answers[-1]
+
+        with (
+            mock.patch.object(hash_trees, "_trees_grew", spy),
+            self.learning(1 << 40, self.site.root / "cache") as (_, handle, _),
+        ):
+            self.assertIn(True, answers)
+            grew(handle)
+            self.assertFalse(grew(handle))  # nothing new since
+
+    def test_requests_of_another_torrent_do_not_hold_back_a_web_seed(self):
+        self.site = LocalSite(self, {"org/model": {"model.bin": WANTED}})
+        info, _ = _torrent(b"model-0")
+        session, params, asked = lt.session(OFF), lt.add_torrent_params(), itertools.count(1)
+        params.ti = lt.torrent_info(lt.bencode({b"info": info, b"url-list": f"{self.site.url}/web/".encode()}))
+        params.save_path = str(self.site.root / "leech")
+        params.flags |= lt.torrent_flags.default_dont_download
+        with (
+            mock.patch.object(hash_trees, "_get_session", lambda: session),
+            mock.patch.object(alerts, "hash_requests", lambda _: next(asked)),
+        ):
+            handle = hash_trees.add(params)
+            handle.prioritize_files([0] * UNWANTED + [4])
+            handles, deadline = {"infohash": handle}, time.monotonic() + 30
+            hash_trees.watch(handles)
+            while handle.rate or not handle.status().is_finished:  # it starts held back, for a second
+                self.assertLess(time.monotonic(), deadline)
+                self.assertFalse(handle.asked)
+                time.sleep(0.05)
+            handles.clear()
+            hash_trees.remove(handle)
+
     def download(self, port, torrent, flags):
         """model.bin, as another client gets it from a port of this machine."""
         client, folder = listening_session(OFF), self.site.root / f"client-{flags}"
@@ -252,6 +291,56 @@ class WhatCountsAsHashes(unittest.TestCase):
 
     def test_a_torrent_whose_peers_have_no_hashes_gets_full_speed_soon(self):
         self.assertTrue(self.wait(lambda: self.limit() < 1, 2))
+
+    def connect(self, kind, trees=0):
+        """What the torrent is connected to, and how many files libtorrent has hash trees of."""
+        ti = self.handle.raw.torrent_file.return_value = lt.torrent_info(lt.bencode({b"info": _torrent()[0]}))
+        self.raw.get_peer_info.return_value = [SimpleNamespace(connection_type=kind)]
+        self.trees = trees
+
+        def resume_data(*_, **__):
+            known = [bytes(64 if i < self.trees else 32) for i in range(ti.num_files())]
+            return lt.bencode({b"trees": [{b"hashes": hashes} for hashes in known]})
+
+        self.enterContext(mock.patch.object(alerts, "resume_data", resume_data))
+
+    def busy(self, seconds):
+        """Other torrents ask for hashes and fill buffers, and this one receives a little that is not payload."""
+        limits = []
+        for _ in range(int(seconds * 10)):
+            self.asked, self.memory = self.asked + 1, self.memory + (20 << 20)
+            self.status.total_download += 16384
+            time.sleep(0.1)
+            limits.append(self.limit())
+        return limits
+
+    def test_a_web_seed_is_not_held_back_for_the_requests_of_other_torrents(self):
+        self.enterContext(mock.patch.object(hash_trees, "QUIET_SECONDS", 1))
+        self.connect(lt.peer_info.web_seed)
+        self.handle.take_turn()
+        self.assertTrue(self.wait(lambda: self.limit() < 1, 2))
+        self.assertLess(max(self.busy(2)), 1)
+        self.assertFalse(self.handle.asked)
+        self.assertFalse(self.handle.learning())
+        self.swap.assert_not_called()
+
+    def test_a_peer_that_sends_no_hashes_does_not_prolong_the_turn(self):
+        self.enterContext(mock.patch.object(hash_trees, "QUIET_SECONDS", 1))
+        slow_down = self.enterContext(mock.patch.object(self.handle, "slow_down", wraps=self.handle.slow_down))
+        self.connect(lt.peer_info.standard_bittorrent)
+        self.handle.patience = 600
+        self.handle.take_turn()
+        self.busy(2)
+        self.assertTrue(self.handle.asked)
+        slow_down.assert_not_called()
+        self.assertFalse(self.handle.learning())
+
+    def test_a_peer_that_makes_trees_grow_slows_it_down(self):
+        self.connect(lt.peer_info.standard_bittorrent)
+        self.wait(lambda: self.limit() < 1, 2)
+        self.trees = 1
+        self.busy(0.5)
+        self.assertEqual(self.limit(), self.handle.slowest())
 
     def test_other_traffic_does_not_slow_a_torrent_down(self):
         for _ in range(20):  # what downloaders ask for while pf uploads

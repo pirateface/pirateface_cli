@@ -19,7 +19,7 @@ import urllib.parse
 from unittest import mock
 
 from pirateface.seed import command, hybrid, package
-from pirateface.seed.clients import AlreadyPresent, QBittorrent
+from pirateface.seed.clients import AlreadyPresent, LoginRefused, QBittorrent
 from pirateface.seed.clients.common import RecheckStatus
 from pirateface.seed.user import SeedError
 
@@ -438,6 +438,118 @@ class Refusals(_Case):
         self.assertNotIn("already", str(caught.exception).lower())
         self.assertEqual(stub.deleted, [])
         self.assertEqual(stub.calls.count("torrents/add"), 1)
+
+
+class HandledErrors(unittest.TestCase):
+    """Each handled HTTPError answer is closed, so its body is not held open until garbage collection."""
+
+    def _error(self, code, headers=None):
+        fp = io.BytesIO(b"")
+        return urllib.error.HTTPError("http://qbt", code, "error", headers or {}, fp), fp
+
+    def _client(self):
+        qbt = QBittorrent.__new__(QBittorrent)
+        qbt.credentials = {"username": "u", "password": "p"}
+        qbt.refused = False
+        return qbt
+
+    def test_a_403_that_logs_in_again_closes_both_errors(self):
+        for again_code in (401, 403):
+            with self.subTest(again_code=again_code):
+                qbt = self._client()
+                first, first_fp = self._error(403)
+                again, again_fp = self._error(again_code)
+                opened = []
+
+                def _open(path, *_args, first=first, again=again, opened=opened):
+                    opened.append(path)
+                    if path == "auth/login":
+                        return b"Ok."
+                    raise first if opened.count("app/version") == 1 else again
+
+                with mock.patch.object(qbt, "_open", _open), self.assertRaises(LoginRefused):
+                    qbt.call("app/version")
+                self.assertEqual(opened, ["app/version", "auth/login", "app/version"])
+                self.assertTrue(first_fp.closed)
+                self.assertTrue(again_fp.closed)
+
+    def test_a_403_after_a_refusal_closes_the_error(self):
+        qbt = self._client()
+        qbt.refused = True
+        error, fp = self._error(403)
+        with mock.patch.object(qbt, "_open", side_effect=error), self.assertRaises(LoginRefused):
+            qbt.call("app/version")
+        self.assertTrue(fp.closed)
+
+    def test_a_403_that_retries_after_login_closes_the_error(self):
+        qbt = self._client()
+        error, fp = self._error(403)
+        answers = iter([error, b"Ok.", b"v5.0.2"])
+
+        def _open(_path, *_args):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with mock.patch.object(qbt, "_open", _open):
+            self.assertEqual(qbt.call("app/version"), "v5.0.2")
+        self.assertTrue(fp.closed)
+
+    def test_a_404_start_stop_fallback_closes_the_error(self):
+        qbt = QBittorrent.__new__(QBittorrent)
+        error, fp = self._error(404)
+        calls = []
+
+        def call(path, form=None, **_kwargs):
+            calls.append((path, form))
+            if len(calls) == 1:
+                raise error
+            return "Ok."
+
+        qbt.call = call
+        qbt._start_stop("abc", "torrents/start", "torrents/resume")
+        self.assertEqual(
+            calls,
+            [("torrents/start", {"hashes": "abc"}), ("torrents/resume", {"hashes": "abc"})],
+        )
+        self.assertTrue(fp.closed)
+
+    def test_a_409_on_add_closes_the_error(self):
+        for found in (None, _row(V1, "/seeds/original")):
+            with self.subTest(found=found is not None):
+                qbt = QBittorrent.__new__(QBittorrent)
+                error, fp = self._error(409)
+                qbt.find_by_hash = mock.Mock(return_value=None)
+                qbt.add = mock.Mock(side_effect=error)
+                qbt.find = mock.Mock(return_value=found)
+                expected = AlreadyPresent if found else RuntimeError
+                with self.assertRaises(expected):
+                    qbt.add_paused_and_recheck(DATA, pathlib.Path("/seeds/dest"), V1, timeout=0.5)
+                self.assertTrue(fp.closed)
+
+
+class RecheckGrace(unittest.TestCase):
+    def test_checking_resume_data_keeps_extending_the_start_grace(self):
+        qbt = QBittorrent.__new__(QBittorrent)
+        clock = _Clock()
+
+        def row_at_now(*_ids):
+            now = clock.now
+            if now <= 12.0:
+                return {"state": "checkingResumeData", "progress": 0.0, "amount_left": 100}
+            if now < 13.0:
+                return {"state": "stoppedDL", "progress": 0.0, "amount_left": 100}
+            if now < 14.0:
+                return {"state": "checkingDL", "progress": 0.5, "amount_left": 50}
+            return {"state": "uploading", "progress": 1.0, "amount_left": 0}
+
+        qbt.find_by_hash = row_at_now
+        with mock.patch("pirateface.seed.clients.qbittorrent.time", clock):
+            result = qbt._wait_for_recheck("h", [V1], timeout=30)
+        self.assertTrue(result)
+        self.assertGreater(clock.now, 12.0)
+        self.assertLess(clock.now, 30.0)
 
 
 class CommandPath(unittest.TestCase):

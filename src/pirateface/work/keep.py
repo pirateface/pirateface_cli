@@ -7,14 +7,17 @@ refusal deletes the files, and a lost answer or a kill leaves them to be moved i
 
 import contextlib
 import os
+import re
 import shutil
 import sys
 import threading
+from pathlib import Path
 
 import libtorrent as lt
 
 from pirateface import ui
 from pirateface._internal.atomic import write_bytes
+from pirateface._internal.files import is_link
 from pirateface.client import api
 from pirateface.client.files import files_in
 from pirateface.fleet import account, hash_trees, heartbeat, store
@@ -32,12 +35,25 @@ from pirateface.listing import unsafe_path
 from pirateface.work import checkpoint
 
 DISK_RESERVE = 64 << 20  # left free, so checkpoints still fit when the disk fills up
+_HEX40 = re.compile(r"[0-9a-f]{40}")
 
 
 def _refuse_links(folder):
     """Writing or moving through a link would change files elsewhere."""
-    if link := next((path for path in [folder, *folder.rglob("*")] if path.is_symlink()), None):
-        raise OSError(f"{link} is a link")
+    if is_link(folder):
+        raise OSError(f"{folder} is a link")
+    if not folder.exists():
+        return
+    for root, dirs, files in os.walk(folder, followlinks=False):
+        root_path = Path(root)
+        for name in dirs:
+            candidate = root_path / name
+            if is_link(candidate):
+                raise OSError(f"{candidate} is a link")
+        for name in files:
+            candidate = root_path / name
+            if is_link(candidate):
+                raise OSError(f"{candidate} is a link")
 
 
 class _Writer:
@@ -118,7 +134,7 @@ class Keeper:
 
     def _discard(self):
         """Delete this worker's staged files, unless they were submitted: then they still have to be moved in."""
-        if not self._submitted() and not self.lane.parent.is_symlink():
+        if not self._submitted() and not is_link(self.lane.parent) and not is_link(self.lane):
             shutil.rmtree(self.lane, ignore_errors=True)
 
     def tidy(self):
@@ -180,7 +196,15 @@ class Keeper:
         held.entries = [entry for entry in held.entries if store.on_disk(self.fleet_dir, entry)]
         _demote_unverified(self.fleet_dir, held, self.handles)
         held.save()
-        staged = sum(store.allocated_bytes(path) for path in self.lane.rglob("*") if path.is_file())
+        staged = 0
+        if self.lane.exists() and not is_link(self.lane):
+            for root, dirs, files in os.walk(self.lane, followlinks=False):
+                root_path = Path(root)
+                dirs[:] = [d for d in dirs if not is_link(root_path / d)]
+                for name in files:
+                    path = root_path / name
+                    if not is_link(path) and path.is_file():
+                        staged += store.allocated_bytes(path)
         free = self.budget - store.occupied_bytes(self.fleet_dir, held.entries)
         return staged, free, shutil.disk_usage(self.fleet_dir).free - DISK_RESERVE
 
@@ -242,11 +266,16 @@ class Keeper:
 
     def _move_in(self, torrent, infohash):
         """Move the staged files into the torrent's folder one by one and record them. What else is there stays."""
+        if not _HEX40.fullmatch(infohash):
+            raise ValueError(f"invalid staged torrent infohash: {infohash!r}")
         data = torrent.read_bytes()
         files, ti = files_in(data), lt.torrent_info(data)
+        if str(ti.info_hashes().v1) != infohash:
+            raise ValueError(f"staged torrent infohash {ti.info_hashes().v1} does not match {infohash}")
         folder, staged = store.torrent_dir(self.fleet_dir, infohash), self.stage / ti.name()
         root = folder / ti.name()
         _refuse_links(folder)
+        _refuse_links(self.stage)
         if not folder.exists() and not any(path.is_file() for path in staged.rglob("*")):
             return  # moved in before, and deleted since
         # A copy libtorrent has checked in full may be seeding, and the staged one adds nothing to it.
@@ -261,8 +290,7 @@ class Keeper:
                 elif (staged / path).exists():  # else an earlier try moved it
                     (staged / path).replace(root / path)
         saved = store.torrent_file(self.fleet_dir, infohash)
-        saved.touch(0o600)
-        saved.write_bytes(data)  # in place: a killed write is repeated, and leaves no other file behind
+        write_bytes(saved, data, mode=0o600)
         repo_id, index = ti.name().rpartition("@")[0].replace("--", "/", 1), _file_indexes(ti)
         self.held.entries = [entry for entry in self.held.entries if entry.infohash != infohash] + [
             store.HeldFile(
@@ -283,6 +311,8 @@ def finish_listed(fleet_dir):
     """For a start without --build: move in the submitted models that the site lists. It then seeds them like any held
     file. Alone in the directory only: another process may be building there, or have the manifest in memory."""
     for torrent in sorted(fleet_dir.glob(f"{STAGE}/*/files/*.torrent")):
+        if not _HEX40.fullmatch(torrent.stem):
+            continue
         record = api.torrent_status(torrent.stem) or {}
         if record.get("infohash") != torrent.stem or record.get("status") != "approved":
             continue

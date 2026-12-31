@@ -85,7 +85,7 @@ def _file(path, size, blob_id, sha256):
 
 def tree(repo, sha):
     """Every file of a commit, as Hugging Face's file list has it. One request for each 1,000 files and folders."""
-    url = f"{HF}/api/models/{repo}/tree/{sha}?recursive=true"
+    url = f"{HF}/api/models/{repo}/tree/{urllib.parse.quote(sha, safe='')}?recursive=true"
     for _ in range(MAX_TREE_PAGES):
         link, items = _get(url)
         if not isinstance(items, list):

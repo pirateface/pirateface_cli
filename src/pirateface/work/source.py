@@ -48,9 +48,11 @@ class Stream:
         return self
 
     def __exit__(self, *exc):
-        self._chunks.close()
-        if self.sink is not None:
-            self.sink.close()
+        try:
+            self._chunks.close()
+        finally:
+            if self.sink is not None:
+                self.sink.close()
 
     def _next_chunk(self):
         """Make the next chunk current. False at the end of the file."""

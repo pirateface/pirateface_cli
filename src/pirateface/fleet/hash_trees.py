@@ -7,6 +7,7 @@ the hashes it has by then, the torrent needs 32 bytes for a piece and asks for t
 import contextlib
 import ctypes
 import os
+import random
 import sys
 import threading
 import time
@@ -15,10 +16,11 @@ from pathlib import Path
 import libtorrent as lt
 
 from pirateface._internal.atomic import write_bytes
-from pirateface.client import alerts
+from pirateface.client import alerts, api
 from pirateface.client.torrent.session import _get_session, apply_torrent_flags
 from pirateface.client.torrent.state import CACHE_DIR
 from pirateface.magnet import _CHECKING
+from pirateface.seed import user
 
 LIMIT = 384 << 20  # bytes the process may grow by before the torrents that got hashes are added again
 WORTH = 32 << 20  # a torrent with less to give back is left alone
@@ -30,6 +32,9 @@ ANSWER_SECONDS = 5  # a peer that was asked for hashes answers by then
 QUIET_SECONDS = 10  # no trees built for this long: what is below LIMIT goes too
 TURN_SECONDS = 600  # the longest a torrent that learns its hashes keeps the next one waiting
 M_MMAP_THRESHOLD = -3
+RESTORE_ATTEMPTED = set()  # infohashes already queued for the site's restore endpoint
+RESTORE_ATTEMPTED_LOCK = threading.Lock()  # guards RESTORE_ATTEMPTED
+RESTORE_UPLOAD_LOCK = threading.Lock()  # one restore upload at a time per process
 
 
 def _memory():
@@ -343,6 +348,30 @@ def _trees_grew(handle):
     return True
 
 
+def _restore_delay():
+    """Seconds to wait before a restore upload, so one node does not burst the site."""
+    return random.uniform(1.0, 5.0)
+
+
+def _request_restore(infohash, torrent):
+    """Queue the complete torrent for the site's restore endpoint so it can serve its piece layers. At most once
+    per infohash, one upload at a time, off the calling thread. Nothing is raised from here or from the upload."""
+    key = user.read_key()
+    if not key or user.torrent_oversize(len(torrent)):
+        return
+    with RESTORE_ATTEMPTED_LOCK:
+        if infohash in RESTORE_ATTEMPTED:
+            return
+        RESTORE_ATTEMPTED.add(infohash)
+
+    def upload():
+        with contextlib.suppress(Exception), RESTORE_UPLOAD_LOCK:
+            time.sleep(_restore_delay())
+            api.restore(key, torrent)
+
+    threading.Thread(target=upload, daemon=True).start()
+
+
 def shrink(infohash, handle, quiet):
     """Add a torrent again without the trees of files nobody asked for, when that is worth it. quiet: no more hashes
     are coming, so trees that miss some go too, and the hashes they have with them."""
@@ -373,12 +402,15 @@ def _swap(infohash, handle, quiet):
     if complete:
         with contextlib.suppress(OSError):  # not saved: the next start asks the peers again
             write_bytes(_saved(infohash), lt.bencode(layers))
+    torrent = lt.bencode({b"info": info, b"piece layers": layers})
+    if complete and layers:  # an empty piece layers dict is refused by the restore endpoint
+        _request_restore(infohash, torrent)
     spare = _drop_spare_trees(handle, ti, trees, layers, quiet)
     if quiet:
         _stop_waiting(handle)
     if spare >= WORTH:
         atp = lt.read_resume_data(lt.bencode(params))
-        atp.ti = lt.torrent_info(lt.bencode({b"info": info, b"piece layers": layers}))
+        atp.ti = lt.torrent_info(torrent)
         handle.rate = 0 if complete else handle.slowest()
         _add_again(handle, atp)
     handle.complete = complete

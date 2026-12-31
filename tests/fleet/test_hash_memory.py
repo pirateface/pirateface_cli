@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 import itertools
 import os
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -347,6 +348,93 @@ class WhatCountsAsHashes(unittest.TestCase):
             self.status.total_download += 100_000
             time.sleep(0.1)
         self.assertLess(self.limit(), 1)
+
+
+def _known_tree(size, piece_length):
+    """A resume `trees` entry for a file whose piece hashes libtorrent knows completely."""
+    leaves = 1
+    while leaves * 16384 < size:
+        leaves *= 2
+    pieces = -(-size // piece_length)
+    first = leaves * 16384 // piece_length - 1
+    bits = leaves - 1 + -(-size // 16384)
+    return {b"mask": b"\xff" * -(-bits // 8), b"hashes": b"\xab" * ((first + pieces) * 32)}
+
+
+class InlineThread:
+    """Stands in for threading.Thread, running the target at once on the calling thread."""
+
+    def __init__(self, target, daemon=False):
+        self.target = target
+
+    def start(self):
+        self.target()
+
+
+class RestoreTests(unittest.TestCase):
+    """The site gets a complete torrent's piece layers back once, off the calling thread, without failing the swap."""
+
+    def setUp(self):
+        hash_trees.RESTORE_ATTEMPTED.clear()
+        self.addCleanup(hash_trees.RESTORE_ATTEMPTED.clear)
+        self.enterContext(mock.patch.object(hash_trees, "_restore_delay", lambda: 0))
+        self.enterContext(mock.patch.object(hash_trees.threading, "Thread", InlineThread))
+        self.enterContext(mock.patch.object(hash_trees, "write_bytes"))
+        self.enterContext(mock.patch.object(hash_trees.user, "read_key", return_value="pfct_test"))
+        self.restore = self.enterContext(mock.patch.object(hash_trees.api, "restore", return_value=(200, {})))
+
+    def swap(self, unwanted, infohash="infohash"):
+        """Swap a torrent whose big file's hashes are all known; returns (handle, info, expected layers)."""
+        info, _ = _torrent(unwanted=unwanted)
+        ti = lt.torrent_info(lt.bencode({b"info": info}))
+        files = ti.files().num_files()
+        trees = [_known_tree(512 * PIECE, PIECE)] + [{b"hashes": bytes(32)}] * (files - 1)
+        raw = mock.Mock()
+        raw.torrent_file.return_value = ti
+        raw.get_file_priorities.return_value = [4] * files
+        raw.file_progress.return_value = [0] * files
+        handle = SimpleNamespace(raw=raw, lock=threading.RLock(), complete=False, received=0, rate=0, unfinished=False)
+        with mock.patch.object(alerts, "resume_data", lambda *_, **__: lt.bencode({b"trees": trees})):
+            spare = hash_trees._swap(infohash, handle, quiet=False)
+        layers = {ti.files().root(i).to_bytes(): b"\xab" * (512 * 32) for i in range(files) if i == 0}
+        return handle, info, spare, layers
+
+    def test_a_complete_torrent_is_posted_with_its_piece_layers(self):
+        handle, info, spare, layers = self.swap(1)
+        self.assertEqual((spare, handle.complete), (0, True))
+        torrent = lt.bencode({b"info": info, b"piece layers": layers})
+        self.restore.assert_called_once_with("pfct_test", torrent)
+        self.assertIn("infohash", hash_trees.RESTORE_ATTEMPTED)
+
+    def test_an_infohash_is_posted_at_most_once(self):
+        self.swap(1)
+        self.swap(1)
+        self.restore.assert_called_once()
+
+    def test_no_key_skips_the_post(self):
+        with mock.patch.object(hash_trees.user, "read_key", return_value=None):
+            self.swap(1)
+        self.restore.assert_not_called()
+        self.assertNotIn("infohash", hash_trees.RESTORE_ATTEMPTED)
+
+    def test_a_torrent_over_three_megabytes_is_not_posted(self):
+        hash_trees._request_restore("ok", b"x" * 3_000_000)
+        self.restore.assert_called_once()
+        self.restore.reset_mock()
+        hash_trees._request_restore("too big", b"x" * 3_000_001)
+        self.restore.assert_not_called()
+        self.assertNotIn("too big", hash_trees.RESTORE_ATTEMPTED)
+
+    def test_a_complete_torrent_without_layers_is_not_posted(self):
+        handle, _, _, _ = self.swap(0)
+        self.assertTrue(handle.complete)
+        self.restore.assert_not_called()
+
+    def test_a_failed_post_does_not_affect_the_swap(self):
+        self.restore.side_effect = RuntimeError("site down")
+        handle, _, spare, _ = self.swap(1)
+        self.assertEqual((spare, handle.complete), (0, True))
+        self.assertFalse(handle.unfinished)
 
 
 class MemoryOfTheProcess(unittest.TestCase):

@@ -33,11 +33,17 @@ def local_copy(repo, revision, download):
         if not download:
             return None
     print(f"==> Downloading {repo}")
+    previous = os.environ.get("PF_NO_RESCUE")
     os.environ["PF_NO_RESCUE"] = "1"  # we're about to submit it ourselves
     try:
         return Path(snapshot_download(repo, revision=revision, max_workers=1))
     except Exception as e:  # not an OSError-only path: huggingface_hub raises plain exceptions
         raise SeedError(f"could not download {repo}: {e}") from e
+    finally:
+        if previous is None:
+            os.environ.pop("PF_NO_RESCUE", None)
+        else:
+            os.environ["PF_NO_RESCUE"] = previous
 
 
 def weights(src, paths):
@@ -69,15 +75,15 @@ def _block_hashes(file, start, count):
 
 
 def _v1_span(info, parts):
-    """(first piece, piece count, zero-padded last piece) of the file among the torrent's v1 pieces, or None
-    when the torrent has no v1 piece list, lacks the file, or packs files without BEP 47 pads so its pieces
+    """(first piece, piece count, zero-padded last piece, expected length) of the file among the torrent's v1 pieces,
+    or None when the torrent has no v1 piece list, lacks the file, or packs files without BEP 47 pads so its pieces
     cross file edges and a file's own bytes cannot reproduce them."""
     if not info.get(b"pieces"):
         return None
     plen = info[b"piece length"]
     entries = info.get(b"files")
     if entries is None:
-        return (0, -(-info[b"length"] // plen), False) if b"length" in info else None
+        return (0, -(-info[b"length"] // plen), False, info[b"length"]) if b"length" in info else None
     target = [part.encode() for part in parts]
     start = 0
     for index, entry in enumerate(entries):
@@ -88,7 +94,7 @@ def _v1_span(info, parts):
         if entry[b"path"] == target:
             if entry[b"length"] % plen and not padded_after and after is not None:
                 return None  # the last piece runs into the next file's bytes
-            return start, -(-entry[b"length"] // plen), padded_after
+            return start, -(-entry[b"length"] // plen), padded_after, entry[b"length"]
         if entry[b"length"] % plen and not padded_after:
             return None  # pieces cross this file's edge, so start is not a piece boundary
         start += -(-entry[b"length"] // plen)
@@ -101,8 +107,10 @@ def _v1_agrees(file, info, size, parts):
     pieces, span = info.get(b"pieces"), _v1_span(info, parts)
     if not pieces or span is None:
         return None
-    plen, (start, count, padded) = info[b"piece length"], span
-    if start + count > len(pieces) // 20:
+    plen, (start, count, padded, expected) = info[b"piece length"], span
+    if expected != size:
+        return False
+    if count <= 0 or start + count > len(pieces) // 20:
         return None
     for index in {0, count - 1}:
         with file.open("rb") as f:
@@ -130,12 +138,16 @@ def _piece_agrees(data, path, src):
     leaf = _tree_leaf(info, path.split("/"))
     if leaf is None and b"files" not in info:
         leaf = _tree_leaf(info, [info[b"name"].decode()])  # a single-file torrent names the torrent itself
+    if leaf is not None and leaf.get(b"length") != size:
+        return False
     root = leaf.get(b"pieces root") if leaf else None
     if root and size <= plen:
         return _merkle(_block_hashes(file, 0, ceil_blocks(size)), ZERO) == root
     if root and size > plen:
         layer = (torrent.get(b"piece layers") or {}).get(root)
         if layer is not None:
+            if len(layer) != -(-size // plen) * 32:
+                return False
             per_piece = blocks_per_piece(plen)
             first = _merkle(_block_hashes(file, 0, per_piece), ZERO)
             last = _block_hashes(file, (ceil_blocks(size) - 1) // per_piece * per_piece * BLOCK, per_piece)
@@ -143,15 +155,34 @@ def _piece_agrees(data, path, src):
     return _v1_agrees(file, info, size, path.split("/"))
 
 
+def _walk_file_tree(node, prefix, sizes):
+    for name, child in node.items():
+        if not isinstance(name, bytes) or not isinstance(child, dict):
+            continue
+        if b"" in child and isinstance(child[b""], dict):
+            leaf = child[b""]
+            length = leaf.get(b"length")
+            if b"p" not in leaf.get(b"attr", b"") and isinstance(length, int) and not isinstance(length, bool):
+                sizes["/".join((*prefix, name.decode()))] = length
+        else:
+            _walk_file_tree(child, (*prefix, name.decode()), sizes)
+
+
 def _torrent_entry_sizes(info):
     """Path -> file length for the torrent's file entries, keyed like the listing's paths (a slash-separated
-    path for a multi-file torrent; empty for a single-file torrent, whose entry is named after the torrent)."""
+    path for a multi-file torrent, or the torrent's name for a single-file torrent)."""
     sizes = {}
     for entry in info.get(b"files") or []:
+        if b"p" in entry.get(b"attr", b""):
+            continue
         path = entry.get(b"path")
         length = entry.get(b"length")
         if isinstance(path, list) and length is not None:
             sizes["/".join(part.decode() for part in path)] = length
+    if not sizes and isinstance(info.get(b"file tree"), dict):
+        _walk_file_tree(info[b"file tree"], (), sizes)
+    if not sizes and b"length" in info and isinstance(info.get(b"name"), bytes):
+        sizes[info[b"name"].decode()] = info[b"length"]
     return sizes
 
 

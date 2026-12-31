@@ -52,15 +52,28 @@ def write_bytes(path, data, mode=None):
     mode: the temp file's permission bits (e.g. 0o600 for a file readable by this user only); None keeps the
     default umask.
     """
-    with _temp_dest(path) as tmp:
-        if mode is None:
+    if mode is None:
+        with _temp_dest(path) as tmp:
             tmp.write_bytes(data)
-        else:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    else:
+        write_chunks(path, (data,), mode=mode)
+
+
+def write_chunks(path, chunks, *, mode):
+    """Write byte chunks to one private temp file, then replace path after the file closes."""
+    with _temp_dest(path) as tmp:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, mode)
+        try:
             with os.fdopen(fd, "wb") as f:
+                fd = None
                 if hasattr(os, "fchmod"):
-                    os.fchmod(fd, mode)
-                f.write(data)
+                    os.fchmod(f.fileno(), mode)
+                for chunk in chunks:
+                    f.write(chunk)
+        finally:
+            if fd is not None:
+                os.close(fd)
 
 
 def copy_file(src, dest):

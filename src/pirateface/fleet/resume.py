@@ -19,7 +19,7 @@ from pathlib import Path
 import libtorrent as lt
 
 from pirateface import ui
-from pirateface._internal.atomic import write_bytes
+from pirateface._internal.atomic import write_chunks
 from pirateface._internal.files import is_link
 from pirateface.client import alerts
 from pirateface.fleet.store import RESUME_DIR, file_path, is_resume_data, torrent_dir
@@ -210,11 +210,12 @@ def _save_one(fleet_dir, torrent, handle):
         return False
     if not blob:
         return False
-    data = json.dumps(files).encode() + b"\n" + blob
-    if len(data) > _cap(ti):
-        raise _OverCapError(f"{len(data)} bytes is over the {_cap(ti)} byte limit")
+    header = json.dumps(files).encode() + b"\n"
+    size = len(header) + len(blob)
+    if size > _cap(ti):
+        raise _OverCapError(f"{size} bytes is over the {_cap(ti)} byte limit")
     # 0600: the trackers can include this account's own announce URL.
-    write_bytes(dest, data, mode=0o600)
+    write_chunks(dest, (header, blob), mode=0o600)
     return True
 
 
@@ -227,6 +228,27 @@ def prepare(atp, fleet_dir, torrent):
         return resumed, True
     expect(fleet_dir, torrent, atp.ti)
     return atp, False
+
+
+def _read_header(f, size, fleet_dir, torrent, ti):
+    """Check the file list before reading a potentially much larger libtorrent blob."""
+    head = f.readline(min(size, _MIN_CAP))
+    if not head.endswith(b"\n") and len(head) < _MIN_CAP:
+        return None
+    current = _snapshot(fleet_dir, torrent, ti)
+    if not head.endswith(b"\n"):
+        # A large fleet can exceed 8 MiB. Bound the rest by the size of a matching header
+        # in the writer's ASCII JSON format, even if a damaged record has no newline.
+        end = min(size, len(json.dumps(current)) + 1)
+        if end <= len(head):
+            return None
+        head += f.readline(end - len(head))
+        if not head.endswith(b"\n"):
+            return None
+    files = json.loads(head)
+    if files != current or not _opens(fleet_dir, torrent, files):
+        return None
+    return files
 
 
 def attach_resume(atp, fleet_dir, torrent):
@@ -248,17 +270,23 @@ def attach_resume(atp, fleet_dir, torrent):
                 return None
             with os.fdopen(fd, "rb") as f:
                 fd = None
-                raw = f.read(limit + 1)
+                files = _read_header(f, fst.st_size, fleet_dir, torrent, atp.ti)
+                if files is None:
+                    return None
+                remaining = fst.st_size - f.tell()
+                if remaining <= 0:
+                    return None
+                blob = f.read(remaining)
+                if len(blob) != remaining or f.read(1):
+                    return None
         finally:
             if fd is not None:
                 os.close(fd)
-        if len(raw) > limit:
-            return None
-        head, _, blob = raw.partition(b"\n")
-        files = json.loads(head)
+        # A large payload can take time to read. Keep the original post-read check too.
         if files != _snapshot(fleet_dir, torrent, atp.ti) or not _opens(fleet_dir, torrent, files):
             return None
         parsed = lt.read_resume_data(blob)
+        del blob
         if str(parsed.info_hashes.get_best()) != str(atp.ti.info_hashes().get_best()):
             return None
     except Exception:  # missing or damaged: the files are checked instead

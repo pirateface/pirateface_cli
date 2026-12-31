@@ -4,6 +4,7 @@ What a mistake here costs: on Windows a virus scanner, or `pf status`, that has 
 download, or ends pf work and gives its job back.
 """
 
+import os
 import tempfile
 import threading
 import unittest
@@ -17,6 +18,26 @@ class OpenElsewhere(unittest.TestCase):
     def setUp(self):
         self.file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state.json"
         self.file.write_bytes(b"old")
+
+    def test_a_failure_after_the_header_leaves_only_the_old_file(self):
+        def chunks():
+            yield b"header\n"
+            if os.name == "posix":
+                (tmp,) = self.file.parent.glob("*.part")
+                self.assertEqual(tmp.stat().st_mode & 0o777, 0o600)
+            raise OSError("no space left")
+
+        with self.assertRaisesRegex(OSError, "no space left"):
+            atomic.write_chunks(self.file, chunks(), mode=0o600)
+        self.assertEqual([path.read_bytes() for path in self.file.parent.iterdir()], [b"old"])
+
+    def test_binary_chunks_without_fchmod(self):
+        with mock.patch.object(atomic, "os", wraps=os) as platform:
+            del platform.fchmod
+            platform.O_WRONLY, platform.O_CREAT, platform.O_EXCL = os.O_WRONLY, os.O_CREAT, os.O_EXCL
+            platform.O_BINARY = getattr(os, "O_BINARY", 0)
+            atomic.write_chunks(self.file, (b"header\n", b"\x00\r\n\x1a\xff"), mode=0o600)
+        self.assertEqual(self.file.read_bytes(), b"header\n\x00\r\n\x1a\xff")
 
     def test_it_is_replaced_once_the_other_program_closes_it(self):
         other = self.file.open("rb")  # Windows refuses to replace it until this is closed; other systems do not

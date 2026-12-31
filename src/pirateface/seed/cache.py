@@ -131,7 +131,7 @@ def _site_verdict(repo, rev, snap, remote):
     return PlanStatus.SEED, "on Pirate Face; seed it"
 
 
-def _inherited_license(repo, rev, lic):
+def _inherited_license(repo, rev, lic, ids=()):
     """The license Pirate Face allows for a blank or bare "other" card, inherited from a base model, or None."""
     if lic not in ("-", "other", "unknown"):
         return None
@@ -139,7 +139,11 @@ def _inherited_license(repo, rev, lic):
     if not isinstance(verdict, dict) or verdict.get("allowed") is not True:
         return None
     server_license = verdict.get("license")
-    return server_license.strip() if isinstance(server_license, str) and server_license.strip() else None
+    if not isinstance(server_license, str) or not server_license.strip():
+        return None
+    server_license = server_license.strip()
+    canonical = {i.lower(): i for i in ids}
+    return canonical.get(server_license.lower(), server_license)
 
 
 def _plan_snapshot(snap, licenses, ids):
@@ -158,7 +162,7 @@ def _plan_snapshot(snap, licenses, ids):
         return row(PlanStatus.SKIP, f"{'private' if private else 'gated'} on Hugging Face")
     lic = hub.license_id(card, licenses)
     if lic not in ids and not hub.approved_license(repo, licenses):
-        inherited = _inherited_license(repo, rev, lic)
+        inherited = _inherited_license(repo, rev, lic, ids)
         if inherited is None:
             return row(PlanStatus.SKIP, f"license {lic}")
         lic = inherited

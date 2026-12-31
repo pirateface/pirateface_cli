@@ -798,6 +798,168 @@ class Dropping(Base):
         self.assertTrue((self.dir / NAME / "b.bin").is_file())
 
 
+class _FakeTime:
+    """Only this module's sleeps pass, so polling is deterministic and takes no wall-clock time."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Handles(Base):
+    def test_find_does_not_cache_a_torrent_of_another_folder(self):
+        session = self.session()
+        data, v1 = _other_torrent()
+        h = self.qbt.put(data, "/home/someone/downloads", tags=TAG, state="uploading")
+        self.assertEqual(session._find(v1)["hash"], h)
+        self.assertEqual(session.handles, {})
+
+    def test_find_does_not_cache_an_untagged_torrent_in_our_folder(self):
+        session = self.session()
+        h = self.qbt.put(DATA, str(self.dir), state="forcedUP")
+        self.assertEqual(session._find(V1)["hash"], h)
+        self.assertEqual(session.handles, {})
+
+    def test_find_caches_our_own_torrent(self):
+        session = self.session()
+        h = self.qbt.put(DATA, str(self.dir), tags=TAG, state="forcedUP")
+        self.assertEqual(session._find(V1)["hash"], h)
+        self.assertEqual(list(session.handles), [V1])
+        self.assertEqual(session.handles[V1].hash, h)
+
+
+class Wait(Base):
+    def put_complete(self, state="forcedUP"):
+        h = self.qbt.put(DATA, str(self.dir), tags=TAG, state=state)
+        for entry in self.qbt.files[h]:
+            entry["progress"] = 1.0
+        self.qbt.rows[h]["downloaded"] = sum(entry["size"] for entry in self.qbt.files[h])
+        return h
+
+    def write_files(self):
+        (self.dir / NAME).mkdir(parents=True, exist_ok=True)
+        for path, data in FILES.items():
+            (self.dir / NAME / path).write_bytes(data)
+
+    def pairs(self, h):
+        by_name = {entry["name"].split("/", 1)[1]: entry for entry in self.qbt.files[h]}
+        return [(file, by_name[file.path]) for file in _model().files]
+
+    def wait(self, session, h, pairs):
+        session._wait(h, self.dir / NAME, pairs, sum(file.size_bytes for file, _ in pairs))
+
+    def test_a_broken_state_raises_even_when_every_file_reports_complete(self):
+        session = self.session()
+        self.write_files()
+        clock = _FakeTime()
+        for state in qbittorrent.BROKEN:
+            with self.subTest(state=state), mock.patch("pirateface.fleet.qbittorrent.time", clock):
+                h = self.put_complete(state)
+                with self.assertRaisesRegex(RuntimeError, f"qBittorrent reports {state}"):
+                    self.wait(session, h, self.pairs(h))
+                self.assertEqual(clock.now, 0.0)
+
+    def test_wait_does_not_report_a_missing_folder_while_checking(self):
+        session = self.session()
+        h = self.put_complete("checkingDL")
+        clock = _FakeTime()
+        calls = {"n": 0}
+
+        def row(_h):
+            calls["n"] += 1
+            self.assertLess(calls["n"], 100, "waited without ending")
+            if clock.now > 0.1:
+                self.qbt.rows[h]["state"] = "forcedUP"
+                self.write_files()
+            return dict(self.qbt.rows[h])
+
+        with (
+            mock.patch.object(session, "_row", side_effect=row),
+            mock.patch("pirateface.fleet.qbittorrent.time", clock),
+            mock.patch.object(qbittorrent, "SEE_SECONDS", 0.05),
+        ):
+            self.wait(session, h, self.pairs(h))
+        self.assertGreater(clock.now, 0.05)
+        self.assertEqual(self.qbt.rows[h]["state"], "forcedUP")
+
+    def test_wait_does_not_return_complete_while_checking(self):
+        session = self.session()
+        self.write_files()
+        h = self.put_complete("checkingDL")
+        clock = _FakeTime()
+        calls = {"n": 0}
+
+        def row(_h):
+            calls["n"] += 1
+            self.assertLess(calls["n"], 20, "waited without ending")
+            if calls["n"] >= 4:
+                self.qbt.rows[h]["state"] = "forcedUP"
+            return dict(self.qbt.rows[h])
+
+        with (
+            mock.patch.object(session, "_row", side_effect=row),
+            mock.patch("pirateface.fleet.qbittorrent.time", clock),
+        ):
+            self.wait(session, h, self.pairs(h))
+        self.assertGreaterEqual(calls["n"], 4)
+        self.assertEqual(self.qbt.rows[h]["state"], "forcedUP")
+
+    def test_wait_waits_for_a_non_empty_file_on_disk_before_completing(self):
+        session = self.session()
+        h = self.put_complete("forcedUP")
+        (self.dir / NAME).mkdir(parents=True)
+        (self.dir / NAME / "a.bin").write_bytes(FILES["a.bin"])
+        clock = _FakeTime()
+        calls = {"n": 0}
+
+        def row(_h):
+            calls["n"] += 1
+            self.assertLess(calls["n"], 20, "waited without ending")
+            if calls["n"] >= 4:
+                (self.dir / NAME / "b.bin").write_bytes(FILES["b.bin"])
+            return dict(self.qbt.rows[h])
+
+        with (
+            mock.patch.object(session, "_row", side_effect=row),
+            mock.patch("pirateface.fleet.qbittorrent.time", clock),
+        ):
+            self.wait(session, h, self.pairs(h))
+        self.assertGreaterEqual(calls["n"], 4)
+        self.assertTrue((self.dir / NAME / "b.bin").is_file())
+
+    def test_wait_allows_a_zero_size_file_that_is_not_on_disk(self):
+        session = self.session()
+        self.write_files()
+        h = self.put_complete("forcedUP")
+        pairs = self.pairs(h)
+        pairs.append(
+            (
+                PlanFile("empty.bin", "", 0, 0, 0),
+                {"index": 99, "name": f"{NAME}/empty.bin", "size": 0, "progress": 1.0, "priority": 1},
+            )
+        )
+        self.assertFalse((self.dir / NAME / "empty.bin").exists())
+        calls = {"n": 0}
+        real_row = session._row
+
+        def row(target):
+            calls["n"] += 1
+            self.assertLessEqual(calls["n"], 5, "waited for a zero-size file on disk")
+            return real_row(target)
+
+        with (
+            mock.patch.object(session, "_row", side_effect=row),
+            mock.patch("pirateface.fleet.qbittorrent.time", _FakeTime()),
+        ):
+            self.wait(session, h, pairs)
+        self.assertEqual(calls["n"], 1)
+
+
 class Relogin(unittest.TestCase):
     def test_an_expired_session_logs_in_again_once(self):
         qbt = FakeQbt()

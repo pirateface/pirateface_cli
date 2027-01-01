@@ -369,10 +369,11 @@ class SeedWhatIsBuilt(unittest.TestCase):
 
     def test_one_directory_takes_one_worker_and_no_smart_seed_beside_it(self):
         self.fleet.mkdir()
-        with store.lock(self.fleet), store.lock(self.fleet), self.assertRaises(SystemExit):
-            self.work()
-        with store.lock(self.fleet, exclusive=True), self.assertRaises(store.DirectoryBusy):
-            self.enterContext(store.lock(self.fleet))
+        with store.lock(self.fleet, required=False):
+            with self.assertRaises(SystemExit):
+                self.work()
+            with self.assertRaises(store.DirectoryBusy):
+                self.enterContext(store.lock(self.fleet, required=False))
 
 
 if __name__ == "__main__":

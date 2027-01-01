@@ -236,7 +236,7 @@ def _open(args, fleet_dir, locks):
 
         keep.finish_listed(fleet_dir)
     try:
-        locks.enter_context(lock(fleet_dir, exclusive=args.build))
+        locks.enter_context(lock(fleet_dir, required=args.build))
     except OSError as e:
         sys.exit(f"error: could not use the Smart Seeding directory {fleet_dir}: {e}")
 
@@ -592,8 +592,8 @@ def _handle_unrecorded(fleet_dir, held, mode, lane=None):
     """Files in the Smart Seeding directory that the manifest does not list (old-layout leftovers, fetches
     cut short before they were recorded). They always count against the budget; this decides whether they
     stay. mode "delete" removes them, "keep" leaves them for the operator to repair, and "ask" (the default)
-    asks on a terminal -- Enter deletes -- and keeps them when there is no terminal, or no answer within
-    ASK_SECONDS, so an unattended start never deletes anything. lane: this run's own unfinished build, not listed."""
+    asks on a terminal and deletes only on a yes: pf cannot tell its leftovers from files of the user's in a --dir
+    that is not its own. lane: this run's own unfinished build, not listed."""
     found = [path for path in unrecorded(fleet_dir, held.entries) if not (lane and path.is_relative_to(lane))]
     if not found:
         return
@@ -619,7 +619,8 @@ def _handle_unrecorded(fleet_dir, held, mode, lane=None):
             )
             return
         answer = _ask(
-            f"Delete them? Keep them only to repair them by hand. No answer in {ASK_SECONDS} s keeps them. [Y/n] ",
+            f"Delete them? This also deletes files that pf did not put there. No answer in {ASK_SECONDS} s keeps "
+            "them. [y/N] ",
             ASK_SECONDS,
         )
         if answer is None:
@@ -628,7 +629,7 @@ def _handle_unrecorded(fleet_dir, held, mode, lane=None):
                 "Rerun with --unrecorded delete to free the space"
             )
             return
-        mode = "keep" if answer.strip().lower() in ("n", "no") else "delete"
+        mode = "delete" if answer.strip().lower() in ("y", "yes") else "keep"
     if mode != "keep" and left:
         for folder in sorted(left):
             worker = folder.removeprefix("work").removeprefix("-")

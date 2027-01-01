@@ -7,6 +7,7 @@ when the operator chooses to at startup. Every path is re-checked against the Sm
 delete time."""
 
 import contextlib
+import ctypes
 import json
 import os
 import re
@@ -21,7 +22,7 @@ LOCK_FILE = ".lock"
 STAGE = (
     ".building"  # pf work --seed keeps each worker's unfinished files in files/ here, with the .torrent once submitted
 )
-LOCK_SLOTS = 64  # Windows has no shared lock: a sharing process takes one of these bytes, an exclusive one takes all
+LOCK_BYTES = 64  # on Windows: pf 0.4.1 and older may hold any one of these, so all are taken
 RESUME_DIR = "resume"  # saved libtorrent resume data. The user may have a folder of that name: see is_resume_data
 
 
@@ -31,38 +32,37 @@ class StoreError(Exception):
 
 
 class DirectoryBusy(Exception):
-    """Another process is using the Smart Seeding directory in a way this one cannot share."""
+    """Another process is using the Smart Seeding directory."""
 
 
-def _try_lock(fd, exclusive):
+def _try_lock(fd):
     if os.name == "nt":
         import msvcrt
 
-        for first, count in [(0, LOCK_SLOTS)] if exclusive else [(slot, 1) for slot in range(LOCK_SLOTS)]:
-            os.lseek(fd, first, os.SEEK_SET)
-            with contextlib.suppress(OSError):
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, count)
-                return
-        raise BlockingIOError
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, LOCK_BYTES)
+        except PermissionError as e:  # what Windows answers when another process holds one of the bytes
+            raise BlockingIOError from e
+        return
     import fcntl
 
-    fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @contextlib.contextmanager
-def lock(fleet_dir, *, exclusive=False):
-    """Hold the Smart Seeding directory until the context exits. pf work --seed takes it exclusively, because each
-    process keeps the manifest in memory and would overwrite the other's. pf smart-seed shares it, so it only
-    refuses to start next to pf work --seed, and it still runs where the directory cannot be locked."""
+def lock(fleet_dir, *, required=True):
+    """Hold the Smart Seeding directory until the context exits, or DirectoryBusy: each process keeps the manifest in
+    memory and would overwrite the other's. Not required: go on without a lock where the directory cannot be locked,
+    as pf smart-seed does when it builds nothing."""
     fd = None
     try:
         try:
             fd = os.open(Path(fleet_dir) / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
-            _try_lock(fd, exclusive)
+            _try_lock(fd)
         except BlockingIOError as e:
             raise DirectoryBusy(f"{fleet_dir} is in use by another pf process; stop it or choose another --dir") from e
         except OSError:
-            if exclusive:
+            if required:
                 raise
         yield
     finally:
@@ -187,10 +187,22 @@ def on_disk(fleet_dir, entry):
 
 def allocated_bytes(path):
     """The bytes a file holds on disk. libtorrent creates a file sparse at its full length, so st_size overstates
-    a partial file. Where the platform reports no st_blocks, st_size is all there is."""
+    a partial file."""
     st = Path(path).stat()
-    blocks = getattr(st, "st_blocks", None)
-    return st.st_size if blocks is None else min(st.st_size, blocks * 512)
+    if os.name == "nt":  # no st_blocks there
+        return min(st.st_size, _windows_allocated_bytes(path, st.st_size))
+    return min(st.st_size, st.st_blocks * 512)
+
+
+def _windows_allocated_bytes(path, default):
+    """What Windows says the file takes on disk, or default when it does not say."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    high = ctypes.c_uint32()
+    ctypes.set_last_error(0)
+    low = kernel32.GetCompressedFileSizeW(ctypes.c_wchar_p(str(path)), ctypes.byref(high)) & 0xFFFFFFFF
+    if low == 0xFFFFFFFF and ctypes.get_last_error():  # without an error it is a size that ends in these bits
+        return default
+    return high.value << 32 | low
 
 
 def disk_bytes(fleet_dir, entry):

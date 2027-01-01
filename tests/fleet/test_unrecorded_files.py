@@ -138,7 +138,7 @@ class RemoveUnrecordedTests(unittest.TestCase):
 
 
 class HandleUnrecordedTests(unittest.TestCase):
-    """The startup choice: delete (the default answer), keep for repair, or keep when no one can be asked."""
+    """The startup choice: delete, keep (the default answer), or keep when no one can be asked."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -179,9 +179,12 @@ class HandleUnrecordedTests(unittest.TestCase):
         self._run("keep")
         self.assertTrue(self.leftover.exists())
 
-    def test_ask_enter_deletes(self):
-        asked = self._run("ask", answer="\n")
-        asked.assert_called_once()
+    def test_ask_deletes_only_on_a_yes(self):
+        for answer in ("\n", "what\n"):
+            with self.subTest(answer=answer):
+                self._run("ask", answer=answer).assert_called_once()
+                self.assertTrue(self.leftover.exists())
+        self._run("ask", answer="y\n").assert_called_once()
         self.assertFalse(self.leftover.exists())
 
     def test_a_kept_file_that_a_plan_names_later_is_no_new_download(self):

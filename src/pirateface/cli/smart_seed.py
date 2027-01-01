@@ -83,7 +83,7 @@ def _add_smart_seed_options(fl):
         "--unrecorded",
         choices=("ask", "delete", "keep"),
         help="files in the Smart Seeding directory that its manifest does not list (old-layout leftovers, "
-        "interrupted fetches): ask at startup (default; no terminal, or no answer in 120 s, = keep), delete "
+        "interrupted fetches): ask at startup (default; Enter, no terminal or no answer in 120 s = keep), delete "
         "them, or keep them to repair by hand. Kept files count against the budget",
     )
     fl.add_argument(

@@ -286,7 +286,7 @@ def finish_listed(fleet_dir):
         record = api.torrent_status(torrent.stem) or {}
         if record.get("infohash") != torrent.stem or record.get("status") != "approved":
             continue
-        with contextlib.suppress(OSError, store.DirectoryBusy, store.StoreError), store.lock(fleet_dir, exclusive=True):
+        with contextlib.suppress(OSError, store.DirectoryBusy, store.StoreError), store.lock(fleet_dir):
             held = store.Store(fleet_dir)
             held.load()
             name = torrent.parts[-3].removeprefix("work").removeprefix("-") or None
@@ -300,7 +300,7 @@ def opened(args):
     with contextlib.ExitStack() as stack:
         try:
             fleet_dir.mkdir(parents=True, exist_ok=True)
-            stack.enter_context(store.lock(fleet_dir, exclusive=True))
+            stack.enter_context(store.lock(fleet_dir))
             held = store.Store(fleet_dir)
             held.load()
             keeper = Keeper(fleet_dir, held, args.budget, args.name)

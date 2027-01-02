@@ -82,9 +82,25 @@ def listing(repo_id):
 def state():
     """What the last sync recorded: build date, magnet, shard names and when it ran. {} if unknown."""
     try:
-        return json.loads(STATE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        recorded = json.loads(STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
         return {}
+    if not isinstance(recorded, dict):
+        return {}
+    if not isinstance(recorded.get("magnet"), str):
+        recorded.pop("magnet", None)
+    if not isinstance(recorded.get("digests"), dict):
+        recorded.pop("digests", None)
+    # The report formats synced as a local timestamp; even a JSON number may be out of range.
+    synced = recorded.get("synced")
+    if not isinstance(synced, (int, float)) or isinstance(synced, bool):
+        recorded.pop("synced", None)
+    else:
+        try:
+            time.localtime(synced)
+        except (TypeError, ValueError, OverflowError, OSError):
+            recorded.pop("synced", None)
+    return recorded
 
 
 def _write_state(**fields):

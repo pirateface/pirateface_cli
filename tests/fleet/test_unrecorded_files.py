@@ -86,6 +86,15 @@ class UnrecordedFilesCountTests(unittest.TestCase):
         held = _store(self.fleet, _held())
         self._assert_counted_and_refused(held)
 
+    def test_partial_named_twice_is_evicted_once(self):
+        _write(torrent_dir(self.fleet, A) / "held" / "part.bin", 3, sparse_blocks=20)
+        part = HeldFile(**{**_held(path="part.bin", size=20 * BLOCK).__dict__, "partial": True})
+        held = _store(self.fleet, _held(), part)
+        model = PlanModel("org/held", A, "", (PlanFile("part.bin", "root", 20 * BLOCK, 0, 0),))
+        plan = Plan(0, 20 * BLOCK, (model, model), ())
+        decision = apply.decide(plan, held.entries, 5 * BLOCK, self.fleet, incomplete={(A, "part.bin")})
+        self.assertEqual([e.path for e in decision.evictions].count("part.bin"), 1)
+
     def test_held_partial_is_counted_once(self):
         _write(torrent_dir(self.fleet, A) / "held" / "part.bin", 3, sparse_blocks=20)
         partial = HeldFile("part.bin", "r2", A, "org/held", "held", 3 * BLOCK, partial=True)

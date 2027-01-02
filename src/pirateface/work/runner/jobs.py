@@ -82,6 +82,20 @@ def _reconcile(job, name, infohash, keep=None):
     return JobResult("listed" if listed else "unconfirmed")
 
 
+def _doomed_hidden(job):
+    """Skipped hidden files over 1 MiB: the site counts them as weights even though pf leaves them out
+    (the Packing Standard skip rule), so such a job can only end in a 422 after hashing. #702."""
+    return [
+        f["path"]
+        for f in job["files"]
+        if is_skipped_path(f["path"])
+        and any(part.startswith(".") for part in f["path"].split("/"))
+        and isinstance(f.get("size"), int)
+        and not isinstance(f.get("size"), bool)
+        and f["size"] > 1024 * 1024
+    ]
+
+
 def _prepare_job(run, job, max_bytes):
     run.lane.publish("verifying", job["repoId"])
     try:
@@ -228,6 +242,14 @@ def _process_job(
     same_rule=True,
 ):
     run = _JobRun(key, trackers, name, max_download_rate, connections, threads, post, keep, control.current.get())
+    if doomed := _doomed_hidden(job):
+        print(
+            f"    Giving back {job['repoId']} before hashing: hidden file(s) over 1 MiB that the site "
+            f"counts as weights ({', '.join(doomed[:3])}) are left out by the Packing Standard skip rule."
+        )
+        state.clear(name, files=False)
+        _release(key, job, post=post)
+        return None
     try:
         job, total = _prepare_job(run, job, max_bytes)
         if fresh:

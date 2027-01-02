@@ -18,6 +18,7 @@ from pirateface._internal.atomic import write_bytes
 from pirateface.client import alerts
 from pirateface.client.torrent.session import _get_session, apply_torrent_flags
 from pirateface.client.torrent.state import CACHE_DIR
+from pirateface.fleet.resume import _BDECODE_MAX
 from pirateface.magnet import _CHECKING
 
 LIMIT = 384 << 20  # bytes the process may grow by before the torrents that got hashes are added again
@@ -195,6 +196,8 @@ def look_for_peers(handle, priorities=None):
     minute later. An empty list requests just the metadata. None keeps the previous selection."""
     with handle.lock:
         if data := alerts.resume_data(handle.raw):
+            if len(data) > _BDECODE_MAX:  # the open torrent stays; adding it again would check every file
+                return
             atp = lt.read_resume_data(data)
             atp.ti = handle.raw.torrent_file()
             if priorities is not None and atp.ti is not None:
@@ -335,7 +338,10 @@ def _trees_grew(handle):
         layered = list(_layered(raw.torrent_file()))
         raw.set_download_limit(handle.slowest())  # in case they are being built right now
         try:
-            trees = lt.bdecode(alerts.resume_data(raw, timeout=2))[b"trees"]
+            data = alerts.resume_data(raw, timeout=2)
+            if not data or len(data) > _BDECODE_MAX:
+                return True
+            trees = lt.bdecode(data)[b"trees"]
         finally:
             raw.set_download_limit(handle.rate or -1)
         handle.built = sum(_tree_bytes(size) for i, _, size in layered if len(trees[i][b"hashes"]) > 32)  # its root
@@ -363,7 +369,7 @@ def _swap(infohash, handle, quiet):
     handle.received = 0
     raw = handle.raw
     ti, data = raw.torrent_file(), alerts.resume_data(raw)
-    if not data:
+    if not data or len(data) > _BDECODE_MAX:
         return 0
     params, info = lt.bdecode(data), lt.bdecode(ti.info_section())
     trees = params.get(b"trees") or []

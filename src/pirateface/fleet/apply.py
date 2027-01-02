@@ -182,6 +182,7 @@ class _Packing:
             entry
             for entry in mine
             if entry not in self.evict_pool
+            and entry not in self.decision.evictions  # the plan can name a file twice
             and (entry.infohash, entry.path) in self.incomplete
             and entry.infohash not in self.protected
         ]
